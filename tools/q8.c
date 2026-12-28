@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+/*
+ * Module Name: dumpit-gpu Q8_0 codec
+ * Abstract: BF16, F16, and F32 conversion with deterministic Q8_0 quantization.
+ * Author: Matt Suiche (@msuiche), 2026-12-27
+ */
 #include "q8.h"
 
 #include <math.h>

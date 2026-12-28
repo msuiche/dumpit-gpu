@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: (MIT OR GPL-2.0-only)
 /*
+ * Module Name: dumpit-gpu kernel module
+ * Abstract: NVIDIA UVM copy-engine access for physical VRAM acquisition.
+ * Author: Matt Suiche (@msuiche), 2026-12-27
+ */
+/*
  * dumpit-gpu: proof-of-concept physical NVIDIA VRAM acquisition through UVM's
  * privileged copy-engine channels.
  *

@@ -2,10 +2,18 @@
 
 ![DumpIt GPU](docs/dumpit-gpu-banner.png)
 
-Physical NVIDIA VRAM acquisition through the GPU copy engine. The kernel module
-uses NVIDIA UVM's privileged channels to copy physical vidmem into a small DMA
-bounce buffer. The C userspace tool streams raw VRAM or a Zstandard-compressed
-tar archive without buffering the full image.
+DumpIt GPU is a pure-alpha **GPU memory forensics** tool for physical NVIDIA
+VRAM acquisition and runtime model analysis. The kernel module uses NVIDIA
+UVM's privileged channels to copy physical vidmem into a small DMA bounce
+buffer. The C userspace tool streams raw VRAM or a Zstandard-compressed tar
+archive without buffering the full image.
+
+**Activation-Space Programming (ASP)**, including GLP steering, changes
+execution through runtime activations rather than persistent checkpoint
+weights. **Activation-Space Forensics (ASF)** investigates that execution by
+retrieving steering artifacts and analyzing runtime state. Weight integrity,
+steering-artifact presence, and proof that an intervention executed are three
+separate evidence questions.
 
 ![dumpit-gpu acquisition and integrity workflow](docs/dumpit-gpu-flow.svg)
 
@@ -370,3 +378,8 @@ read. The output contains physical bytes, not per-process allocation mappings.
 On GPUs that require UVM flat vidmem mappings, readable VRAM ends at
 `max_allocatable_address + 1`. The tool reports both total and CE-readable
 sizes before acquisition.
+
+## License
+
+MIT. See [LICENSE](LICENSE). The kernel module retains its dual MIT/GPL-2.0-only
+SPDX identifier for Linux kernel compatibility.

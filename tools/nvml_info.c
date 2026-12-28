@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+/*
+ * Module Name: dumpit-gpu NVML information
+ * Abstract: NVIDIA GPU identity, memory, and driver telemetry through NVML.
+ * Author: Matt Suiche (@msuiche), 2026-12-27
+ */
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>

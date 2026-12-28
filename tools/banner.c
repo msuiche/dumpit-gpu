@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+/*
+ * Module Name: dumpit-gpu banner
+ * Abstract: DumpIt-style branding and terminal launch-banner rendering.
+ * Author: Matt Suiche (@msuiche), 2026-12-27
+ */
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>

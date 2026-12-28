@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: MIT
+/*
+ * Module Name: dumpit-gpu engine-information tests
+ * Abstract: Unit tests for inference-engine parsing and structured metadata.
+ * Author: Matt Suiche (@msuiche), 2026-12-27
+ */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+/*
+ * Module Name: dumpit-gpu metadata
+ * Abstract: Host, GPU, acquisition, and inference-engine metadata serialization.
+ * Author: Matt Suiche (@msuiche), 2026-12-27
+ */
 #define _GNU_SOURCE
 #include <inttypes.h>
 #include <stdio.h>

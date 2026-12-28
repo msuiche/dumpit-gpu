@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+/*
+ * Module Name: dumpit-gpu formatting tests
+ * Abstract: Unit tests for human-readable byte and rate formatting.
+ * Author: Matt Suiche (@msuiche), 2026-12-27
+ */
 #include "../tools/format.h"
 
 #include <stdio.h>

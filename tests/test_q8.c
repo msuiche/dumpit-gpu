@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+/*
+ * Module Name: dumpit-gpu Q8_0 codec tests
+ * Abstract: Deterministic unit vectors for numeric conversion and Q8_0 quantization.
+ * Author: Matt Suiche (@msuiche), 2026-12-27
+ */
 #include "../tools/q8.h"
 
 #include <stdint.h>

@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+/*
+ * Module Name: dumpit-gpu engine information
+ * Abstract: Inference-engine discovery, sanitized parameters, and metadata summaries.
+ * Author: Matt Suiche (@msuiche), 2026-12-27
+ */
 #define _POSIX_C_SOURCE 200809L
 #include "engine_info.h"
 

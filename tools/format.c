@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+/*
+ * Module Name: dumpit-gpu formatting
+ * Abstract: Human-readable formatting for byte sizes and transfer rates.
+ * Author: Matt Suiche (@msuiche), 2026-12-27
+ */
 #include "format.h"
 
 #include <stdio.h>
