@@ -1,0 +1,372 @@
+# dumpit-gpu
+
+![DumpIt GPU](docs/dumpit-gpu-banner.png)
+
+Physical NVIDIA VRAM acquisition through the GPU copy engine. The kernel module
+uses NVIDIA UVM's privileged channels to copy physical vidmem into a small DMA
+bounce buffer. The C userspace tool streams raw VRAM or a Zstandard-compressed
+tar archive without buffering the full image.
+
+![dumpit-gpu acquisition and integrity workflow](docs/dumpit-gpu-flow.svg)
+
+The three primary workflows are:
+
+```sh
+# Full CE-readable VRAM, host/GPU records, and parsed engine metadata.
+sudo ./dumpit-gpu capture.tar.zst
+
+# Self-integrity: runtime weights versus their own model artifact.
+sudo ./dumpit-gpu --verify /home/msuiche/models/Muse-Glimmer-1.5-30B-UNCENSORED-Q8_0.gguf
+
+# Base-reference provenance: changed tensors and layers versus a stock model.
+sudo ./dumpit-gpu --diff /home/msuiche/models/meta-models/Muse-Glimmer-1.5-30B-BF16.gguf \
+  --target /home/msuiche/models/Muse-Glimmer-1.5-30B-UNCENSORED-Q8_0.gguf \
+  --report Muse-Glimmer-1.5-30B-UNCENSORED-provenance.json
+```
+
+Integrity modes automatically locate uniquely matching target tensors in
+physical VRAM and compare complete payloads. No map file is required. Maps are
+runtime- and allocation-specific, not durable model identities; `--map-out`
+exports one for inspection or reuse, and `--map` is an advanced override.
+
+Progress, byte totals, rates, tensor tables, and acquisition summaries use
+human-readable units. Startup output describes the selected inputs and mapping
+mode, detected model metadata, and parsed inference-engine settings. JSON
+reports retain exact integer byte counts.
+
+Weight integrity and activation-space evidence are separate: `VERIFY OK` does
+not establish that no steering occurred. Steering-artifact detection and proof
+of activation intervention require separate ASF analysis.
+
+## Requirements
+
+- Linux with kernel headers and kprobe support.
+- Root privileges (`CAP_SYS_RAWIO` for the device, plus NVML access).
+- NVIDIA kernel driver and `nvidia_uvm` loaded. The driver is mandatory: this
+  implementation reuses UVM's GPU state, DMA mappings, channels, and CE methods.
+- Matching NVIDIA open-kernel-module source for the loaded UVM build.
+- A C compiler, `make`, `libzstd`, and NVML (`libnvidia-ml`).
+- No Rust or Cargo installation.
+
+The module resolves private UVM entry points with kprobes. Build it against the
+same driver source and require the loaded module's exact `srcversion`. A driver
+update requires a matching source tree and a rebuild.
+
+## Build
+
+Example for driver 620.85.02:
+
+```sh
+git clone --depth 1 --branch 620.85.02 \
+  https://github.com/NVIDIA/open-gpu-kernel-modules.git /tmp/nvidia-open
+make NVIDIA_SRC=/tmp/nvidia-open
+```
+
+Outputs:
+
+- `dumpit-gpu.ko`: kernel module.
+- `dumpit-gpu`: C acquisition utility.
+
+`NVIDIA_UVM_SRCVERSION` defaults to `modinfo -F srcversion nvidia_uvm`. Override
+it when building for another machine:
+
+```sh
+make NVIDIA_SRC=/tmp/nvidia-open \
+  NVIDIA_UVM_SRCVERSION=164D75EDECD09016F732239
+```
+
+The Makefile generates NVIDIA's conftest headers when they are absent.
+
+Run the deterministic Q8_0, human-formatting, and engine-parser tests:
+
+```sh
+make test
+```
+
+## Load and unload
+
+```sh
+sudo insmod ./dumpit-gpu.ko
+# /dev/dumpit-gpu appears with mode 0600.
+sudo rmmod dumpit_gpu
+```
+
+A missing symbol or `srcversion` mismatch prevents loading. The module pins
+`nvidia_uvm` while loaded. Secure confidential-computing channels are rejected.
+
+## Usage
+
+```text
+dumpit-gpu [OPTIONS] [OUTPUT]
+
+-g, --gpu UUID          GPU UUID; defaults to NVML index 0
+-i, --index N           NVML GPU index
+-d, --device PATH       Matching /dev/nvidiaN device
+-o, --offset BYTES      Physical offset for linear forensic mappings
+-b, --block-size BYTES  Userspace read size, 4 KiB aligned; default 16 MiB
+-l, --level N           Zstandard compression level 1-19; default 3
+    --scan              Scan for valid GGUF headers and model metadata
+    --verify PATH       Self-integrity against the runtime's own model
+    --diff BASE.gguf    Base-reference provenance diff
+    --target PATH       Target Q8_0 GGUF for --diff; used for mapping only
+    --report PATH       Write --diff tensor/layer results as JSON
+    --locate PATH       Find up to 4096 PATH bytes in VRAM; returns 4 if absent
+    --map-out PATH      Save the default automatic map for reuse
+    --map PATH          Manual extent map for non-linear --verify or --diff
+    --file-offset BYTES Disk offset for linear --verify or --locate
+-r, --raw               Raw VRAM instead of a compressed archive
+-p, --pipe              OUTPUT is a named pipe; create it if needed
+-0, --to-stdout         Write the selected stream to stdout
+-f, --file PATH         Alias for positional OUTPUT
+-v, --verbose           Print archive and acquisition details
+-V, --version           Print version
+-h, --help              Print help
+```
+
+Acquisition always covers the full CE-readable VRAM range. There is no partial
+acquisition mode. The default output name is
+`dumpit-gpu.KERNEL.TIMESTAMP.GPU.tar.zst`, or `.vram` with `--raw`.
+Existing regular files are never overwritten.
+
+### Compressed archive
+
+Dump all CE-readable VRAM from GPU 0:
+
+```sh
+sudo ./dumpit-gpu
+```
+
+Select a GPU by UUID and capture its complete CE-readable VRAM:
+
+```sh
+sudo ./dumpit-gpu -g GPU-50898f5c-a7b0-04b8-2e56-b71458c74cc6 capture.tar.zst
+```
+
+Inspect and extract:
+
+```sh
+zstd -t capture.tar.zst
+tar -I zstd -tf capture.tar.zst
+mkdir extracted
+tar -I zstd -xf capture.tar.zst -C extracted
+```
+
+Each archive contains:
+
+- `metadata.json`: UTC time, kernel and OS details, CPU, DMI, boot ID, NVIDIA
+  and UVM versions, NVML GPU identity, PCI identifiers, VRAM/BAR1 usage,
+  acquisition bounds, and detected inference engines. Engine records include
+  sanitized commands plus parsed model, role, context, KV-cache, speculative
+  decoding, container, and GLP settings when present.
+- `proc/kallsyms`, `cmdline`, `cpuinfo`, `meminfo`, `iomem`, `modules`, and
+  `version`.
+- `etc/os-release` and `driver/nvidia/version` when available.
+- `vram.TIMESTAMP.GPU-UUID.raw`: raw physical VRAM; file offset zero
+  corresponds to the requested physical offset in `metadata.json`.
+
+Zstandard compression happens during acquisition. Frames include the zstd
+content checksum. The tar writer uses GNU base-256 sizes for images larger than
+the 8 GiB ustar octal limit.
+
+### Raw image and sidecar metadata
+
+```sh
+sudo ./dumpit-gpu --raw capture.vram
+```
+
+This creates `capture.vram` and `capture.vram.json`. Raw output to stdout or a
+FIFO has no sidecar; use archive mode when metadata must travel with the image.
+
+### Standard output
+
+```sh
+sudo ./dumpit-gpu -0 > capture.tar.zst
+sudo ./dumpit-gpu --raw -0 > capture.vram
+```
+
+Diagnostics and progress go to stderr.
+
+### Launch banner
+
+Every launch prints the DumpIt for GPU ASCII banner, tool version, the tagline
+`memory forensics never dies`, and
+`Copyright (c) 2026, Matt Suiche (@msuiche) - All Rights Reserved` to stderr,
+including `--help` and `--version`. Binary stdout is never contaminated. ANSI
+green and
+secondary-text styling are enabled only when stderr is a terminal. Set
+`NO_COLOR=1` to retain the banner without escape sequences.
+
+### Named pipe
+
+```sh
+mkfifo /tmp/vram.pipe
+zstd -dc /tmp/vram.pipe | tar -tf - &
+sudo ./dumpit-gpu -p /tmp/vram.pipe
+```
+
+Omit `--raw` for a `.tar.zst` stream, or add it for uncompressed VRAM.
+
+## Model inspection
+
+Scan the CE-readable range for valid GGUF headers and print their physical
+offset, version, tensor count, architecture, model name, and tensor-data offset
+when those fields are present:
+
+```sh
+sudo ./dumpit-gpu --scan
+```
+
+Restrict the scan start with `--offset`, or the read chunk size with
+`--block-size`. A negative scan
+means only that no valid GGUF header was found in the scanned bytes. Runtimes
+frequently keep the GGUF header and metadata in host RAM and copy only tensor
+payloads to VRAM. Model weights in VRAM do not imply that `general.name` or the
+model filename is also present.
+
+## Weight-integrity verification
+
+`--verify` is the self-integrity mode: the reference is the runtime's own model
+artifact. `--diff` is the base-reference provenance mode: the reference is an
+explicitly supplied base model, and differences describe a derivative rather
+than automatically indicating corruption.
+
+For automatic self-integrity mapping, provide only the runtime's own GGUF:
+
+```sh
+sudo ./dumpit-gpu --verify /home/msuiche/models/Muse-Glimmer-1.5-30B-UNCENSORED-Q8_0.gguf
+```
+
+Automatic mapping is the default for both integrity modes when neither `--map`
+nor `--offset` is supplied. The same single-pass mapper used by `--diff`
+locates uniquely matching tensors and compares their complete payloads. Add
+`--map-out model.vram.map` to export
+the generated map. Missing or ambiguous signatures are excluded from the
+verified byte total and reported in the automatic-map summary.
+
+Locate an exact byte pattern of 16–4096 bytes before deriving a manual mapping:
+
+```sh
+sudo ./dumpit-gpu --locate tensor-signature.bin
+```
+
+The locator returns 0 when at least one physical match exists and 4 when no
+match exists. Use `--file-offset` to select the pattern's disk start and
+`--offset` and `--block-size` to control the VRAM search range.
+Candidate discovery uses signatures; final integrity always uses complete byte
+comparison, not a hash-only or signature-only match.
+
+Compare a raw tensor blob with a linear physical VRAM range:
+
+```sh
+sudo ./dumpit-gpu --verify weights.bin -o 0x40000000
+```
+
+For a valid GGUF input, verification starts at the tensor-data offset recorded
+in the header. Safetensors input starts after the 64-bit header-length field
+and JSON header. For sharded models, verify each shard independently;
+`model.safetensors.index.json` maps tensor names to shards, not GPU virtual or
+physical addresses. Override the data offset explicitly when the runtime
+mapping starts elsewhere:
+
+```sh
+sudo ./dumpit-gpu --verify /home/msuiche/models/Muse-Glimmer-1.5-30B-UNCENSORED-Q8_0.gguf \
+  -o 0x40000000 --file-offset 0x123000
+```
+
+Use an extent map for non-linear mappings. Each non-comment line contains a
+file offset, absolute physical VRAM offset, and length. Offsets accept decimal
+or `0x` hexadecimal notation. VRAM offsets and lengths must be 4 KiB aligned:
+
+```text
+# file_offset  vram_offset  length
+0x100000       0x40000000   0x200000
+0x900000       0x48000000   0x200000
+```
+
+```sh
+sudo ./dumpit-gpu --verify /home/msuiche/models/Muse-Glimmer-1.5-30B-UNCENSORED-Q8_0.gguf \
+  --map weights.map
+```
+
+Verification streams both sides without creating a VRAM image. It prints the
+first ten mismatches with file offsets, physical offsets, and expected/actual
+bytes. Exit status 0 means every mapped byte matched, 3 means at least one
+mismatch, 1 means an acquisition or parsing error, and 2 means invalid command
+arguments.
+
+### Base-reference provenance
+
+Compare a Q8_0 GGUF runtime with a BF16, F16, or F32 GGUF base reference:
+
+```sh
+sudo ./dumpit-gpu --diff /home/msuiche/models/meta-models/Muse-Glimmer-1.5-30B-BF16.gguf \
+  --target /home/msuiche/models/Muse-Glimmer-1.5-30B-UNCENSORED-Q8_0.gguf \
+  --report Muse-Glimmer-1.5-30B-UNCENSORED-provenance.json
+```
+
+The default mapper scans physical VRAM once for aligned target-tensor
+signatures, builds the runtime map internally, and then compares complete payloads. It does
+not require a hand-written map. Uniquely located tensors are compared; missing
+or repeatedly matched signatures are counted as unmapped rather than guessed.
+Add `--map-out target.map` to save the generated map for inspection or reuse.
+`--map target.map` remains available for manually recovered or non-standard
+layouts.
+
+The target GGUF supplies tensor names, shapes, types, and disk offsets for the
+runtime map. Its payload is not used as the reference. The base GGUF supplies
+the expected values. For Q8_0 target tensors, dumpit-gpu deterministically
+quantizes reference values using llama.cpp's 32-element `abs_max / 127` Q8_0
+format and compares every encoded payload byte. F32 target tensors require F32
+reference tensors and are compared directly. Other type pairs fail explicitly.
+
+With a manual or exported map, each row is
+`TARGET_GGUF_FILE_OFFSET PHYSICAL_VRAM_OFFSET PAYLOAD_BYTE_LENGTH`: it locates
+a target tensor in physical VRAM. The offsets do not belong to the base
+reference, which needs no VRAM map. Unmapped tensors are counted in the report,
+and a partially mapped tensor is an error. Map offsets and lengths need only
+tensor alignment in this mode; the 4 KiB requirement remains specific to
+self-integrity maps. Without `--map`, use
+`--offset` to give the physical start of the target's contiguous tensor-data
+region:
+
+```sh
+sudo ./dumpit-gpu --diff /home/msuiche/models/meta-models/Muse-Glimmer-1.5-30B-BF16.gguf \
+  --target /home/msuiche/models/Muse-Glimmer-1.5-30B-UNCENSORED-Q8_0.gguf \
+  -o 0x40000000
+```
+
+The JSON report records each compared tensor, mismatching byte count,
+unchanged/changed status, unmapped count, per-layer totals, and aggregate byte
+counts. The CLI prints changed tensors and layers. A successful provenance diff
+returns 0 whether or not differences exist; parsing, mapping, and acquisition
+errors return 1, and invalid arguments return 2. Unlike self-integrity, a
+base-reference difference is not itself a verification failure.
+
+`VERIFY OK` covers only the supplied byte mapping. It does not establish that
+the entire runtime model is unchanged. Safetensors, NVFP4, dtype conversion,
+dequantization, tensor parallelism, and kernel-specific repacking can make the
+GPU representation differ legitimately from the disk representation. Verify
+stable weight extents, not KV cache or other mutable allocations. Base-model
+shards and runtime steering vectors are separate artifacts and require separate
+reference mappings. A mismatch can indicate modification, a wrong extent map,
+a transformed layout, or a concurrent write; it is not proof of tampering by
+itself.
+
+### Verified base-model coverage
+
+The mapping and verification exercise covered 2,465 resident tensors and
+17,401,085,148 bytes with zero mismatches. It included direct packed tensors,
+fused QKV/QKV+gate layouts, Humming NVFP4 transformations, FlashInfer CUTLASS
+scale layouts, MXFP8 scale swizzling, and an FP32-widened final norm. Another
+313 four-byte scale scalars were retired by the runtime and correctly excluded
+from the resident-byte total. `VERIFY OK` always comes from comparing complete
+tensor payloads; SHA-256 values in reports identify references but are not used
+as a substitute for byte verification.
+
+## Acquisition limits
+
+The image is live and non-atomic; running GPU work can change VRAM during the
+read. The output contains physical bytes, not per-process allocation mappings.
+On GPUs that require UVM flat vidmem mappings, readable VRAM ends at
+`max_allocatable_address + 1`. The tool reports both total and CE-readable
+sizes before acquisition.

@@ -1,0 +1,16 @@
+.DS_Store
+reports/
+dumpit-gpu
+*.ko
+*.o
+*.mod
+*.mod.c
+*.order
+*.symvers
+.*.cmd
+*.d
+*.raw
+*.vram
+*.vram.json
+*.tar.zst
+/core
