@@ -28,6 +28,7 @@
 #include "forensics.h"
 #include "format.h"
 #include "engine_info.h"
+#include "hostram_metadata.h"
 #include "metadata.h"
 #include "nvml_info.h"
 #include "output.h"
@@ -63,6 +64,9 @@ struct options {
 	bool named_pipe;
 	bool to_stdout;
 	bool auto_map;
+	bool hostram;
+	bool have_pid;
+	pid_t hostram_pid;
 };
 
 static const struct {
@@ -87,6 +91,7 @@ static void usage(const char *program)
 		"dumpit-gpu %s - physical NVIDIA VRAM acquisition and forensics\n"
 		"Usage:\n"
 		"  %s [ACQUISITION OPTIONS] [OUTPUT]\n"
+		"  %s --hostram [OUTPUT_DIRECTORY]\n"
 		"  %s --verify MODEL.gguf|runtime.jsonl\n"
 		"  %s --diff BASE_REFERENCE --target TARGET_MODEL [--report JSON]\n"
 		"\n"
@@ -100,6 +105,11 @@ static void usage(const char *program)
 		"  -p, --pipe              OUTPUT is a named pipe; create it if needed\n"
 		"  -0, --to-stdout         Write archive or raw stream to stdout\n"
 		"  -f, --file PATH         Alias for positional OUTPUT\n"
+		"\n"
+		"Standalone live-model acquisition and verification:\n"
+		"      --hostram         Discover vLLM, recover tensor metadata, acquire\n"
+		"                        exact physical payloads, and verify them\n"
+		"      --pid PID         EngineCore override for multi-engine hosts\n"
 		"\n"
 		"Integrity and inspection:\n"
 		"  -o, --offset BYTES      Physical offset for a linear runtime mapping\n"
@@ -121,6 +131,7 @@ static void usage(const char *program)
 		"\n"
 		"Examples:\n"
 		"  dumpit-gpu capture.tar.zst\n"
+		"  dumpit-gpu --hostram /var/lib/dumpit-gpu/runtime\n"
 		"  dumpit-gpu --verify /home/msuiche/models/Muse-Glimmer-1.5-30B-UNCENSORED-Q8_0.gguf\n"
 		"  dumpit-gpu --diff /home/msuiche/models/meta-models/Muse-Glimmer-1.5-30B-BF16.gguf \\\n"
 		"    --target /home/msuiche/models/Muse-Glimmer-1.5-30B-UNCENSORED-Q8_0.gguf \\\n"
@@ -135,10 +146,11 @@ static void usage(const char *program)
 		"Base-reference differences are provenance results and return 0.\n"
 		"For --diff, map offsets belong to the target GGUF, not the base model.\n"
 		"Runtime metadata diffs accept base/target runtime.jsonl references.\n"
+		"--hostram discovers the sole running vLLM EngineCore automatically.\n"
 		"Scope: weight payloads only. Activation/GLP artifact detection and proof\n"
 		"of steering execution require separate ASF analysis; VERIFY OK does not\n"
 		"establish that no steering occurred.\n",
-		DUMPIT_GPU_VERSION, program, program, program);
+		DUMPIT_GPU_VERSION, program, program, program, program);
 }
 
 static int parse_u64(const char *text, uint64_t *value)
@@ -325,6 +337,8 @@ int main(int argc, char **argv)
 		OPT_AUTO_MAP,
 		OPT_MAP_OUT,
 		OPT_FILE_OFFSET,
+		OPT_HOSTRAM,
+		OPT_PID,
 	};
 	static const struct option long_options[] = {
 		{ "gpu", required_argument, NULL, 'g' },
@@ -341,6 +355,8 @@ int main(int argc, char **argv)
 		{ "map", required_argument, NULL, OPT_MAP },
 		{ "map-out", required_argument, NULL, OPT_MAP_OUT },
 		{ "file-offset", required_argument, NULL, OPT_FILE_OFFSET },
+		{ "hostram", no_argument, NULL, OPT_HOSTRAM },
+		{ "pid", required_argument, NULL, OPT_PID },
 		{ "level", required_argument, NULL, 'l' },
 		{ "raw", no_argument, NULL, 'r' },
 		{ "pipe", no_argument, NULL, 'p' },
@@ -461,6 +477,16 @@ int main(int argc, char **argv)
 				goto usage_error;
 			options.have_file_offset = true;
 			break;
+		case OPT_HOSTRAM:
+			options.hostram = true;
+			break;
+		case OPT_PID:
+			if (options.have_pid || parse_u64(optarg, &parsed) ||
+			    !parsed || parsed > INT_MAX)
+				goto usage_error;
+			options.hostram_pid = (pid_t)parsed;
+			options.have_pid = true;
+			break;
 		case 'v':
 			options.verbose = true;
 			break;
@@ -482,6 +508,15 @@ int main(int argc, char **argv)
 	if ((options.verify_path || options.diff_path) &&
 	    !options.map_path && !options.have_offset)
 		options.auto_map = true;
+	if (options.hostram &&
+	    (options.verify_path || options.diff_path || options.scan ||
+	     options.locate_path || options.raw || options.named_pipe ||
+	     options.to_stdout || options.map_path || options.map_out_path ||
+	     options.have_offset || options.have_size || options.have_file_offset ||
+	     options.nvidia_device))
+		goto usage_error;
+	if (options.have_pid && !options.hostram)
+		goto usage_error;
 	if ((options.scan && (options.verify_path || options.locate_path || options.diff_path)) ||
 	    (options.verify_path && (options.locate_path || options.diff_path)) ||
 	    (options.locate_path && options.diff_path) ||
@@ -546,6 +581,35 @@ int main(int argc, char **argv)
 	}
 	dumpit_engines_detect(&engines);
 	dumpit_engines_print(&engines);
+	if (options.hostram) {
+		char manifest_path[PATH_MAX];
+		pid_t engine_pid;
+
+		if (dumpit_gpu_hostram_select_process(&engines, options.hostram_pid,
+						       options.have_pid, &engine_pid))
+			goto out;
+		if (!options.output_path) {
+			compact_timestamp(timestamp, sizeof(timestamp));
+			snprintf(default_path, sizeof(default_path),
+				 "dumpit-gpu.hostram.%s", timestamp);
+			options.output_path = default_path;
+		}
+		fprintf(stderr, "Mode: standalone host-RAM acquisition + self-integrity\n"
+			"  EngineCore PID: %d%s\n  GPU: %s (%s)\n  Output: %s\n",
+			engine_pid, options.have_pid ? " (explicit)" : " (discovered)",
+			gpu.name, gpu.uuid, options.output_path);
+		ret = dumpit_gpu_hostram_acquire(engine_pid, options.output_path, gpu.uuid);
+		if (ret)
+			goto out;
+		if (snprintf(manifest_path, sizeof(manifest_path), "%s/runtime.jsonl",
+			     options.output_path) >= (int)sizeof(manifest_path)) {
+			fprintf(stderr, "Runtime manifest path is too long\n");
+			goto out;
+		}
+		ret = dumpit_gpu_verify(device, &select, manifest_path, NULL, 0, 0,
+					false, options.read_size, 0, false, NULL, true);
+		goto out;
+	}
 	if (options.verify_path || options.diff_path) {
 		fprintf(stderr, "Mode: %s\n", options.diff_path ?
 			"base-reference provenance" : "self-integrity");

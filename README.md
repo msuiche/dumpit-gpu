@@ -364,21 +364,25 @@ itself.
 
 Payload-signature AutoMap cannot locate a tensor after an engine has fused,
 swizzled, repacked, or requantized its disk representation. The standalone
-`dumpit-gpu-hostram` tool recovers the missing address and layout evidence from
+`dumpit-gpu --hostram` recovers the missing address and layout evidence from
 host process memory without instrumenting the engine or requiring Python at
-runtime:
+runtime. One command discovers the running vLLM `EngineCore`, acquires the
+complete physical payloads, writes the runtime manifest, and verifies every
+captured tensor:
 
 ```sh
-sudo ./dumpit-gpu-hostram 1078144 /var/lib/dumpit-gpu/stock-runtime \
-  GPU-50898f5c-a7b0-04b8-2e56-b71458c74cc6
-sudo ./dumpit-gpu --verify /var/lib/dumpit-gpu/stock-runtime/runtime.jsonl
+sudo ./dumpit-gpu --hostram /var/lib/dumpit-gpu/stock-runtime
 sudo ./dumpit-gpu --diff /var/lib/dumpit-gpu/stock-runtime/runtime.jsonl \
   --target /var/lib/dumpit-gpu/target-runtime/runtime.jsonl \
   --report transformed-provenance.json
 ```
 
-The output directory must not already exist. The tool scans PyTorch
-`TensorImpl`/`StorageImpl` objects, recovers dtype, dimensions, strides, storage
+The output directory must not already exist. If omitted, DumpIt creates a
+timestamped `dumpit-gpu.hostram.*` directory. Process discovery is automatic;
+`--pid` is an optional override when more than one `EngineCore` is running.
+GPU index 0 is selected by default, with `--gpu UUID` and `--index N` available
+for multi-GPU hosts. The tool scans PyTorch `TensorImpl`/`StorageImpl` objects,
+recovers dtype, dimensions, strides, storage
 offset, and GPU VA, then reconstructs parameter names through CPython's
 `_parameters` and `_modules` object graph. It handles combined, split, and
 inline dictionaries and managed-dictionary pre-headers, preserves first

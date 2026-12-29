@@ -1,8 +1,19 @@
 # Connector-free host-RAM metadata recovery
 
-`dumpit-gpu-hostram` recovers vLLM parameter names, post-layout tensor metadata,
-GPU virtual addresses, and complete physical payloads without instrumenting the
-inference engine. The optional vLLM connector is validation evidence only.
+`dumpit-gpu --hostram` discovers the running vLLM `EngineCore` and recovers
+parameter names, post-layout tensor metadata, GPU virtual addresses, and
+complete physical payloads without instrumenting the inference engine. The
+optional vLLM connector is validation evidence only. Acquisition and complete
+self-integrity verification run in the same invocation:
+
+```sh
+sudo ./dumpit-gpu --hostram /var/lib/dumpit-gpu/stock-runtime
+```
+
+No PID argument is required. `--pid` selects an engine only when discovery
+finds multiple `EngineCore` processes. If the output directory is omitted,
+DumpIt chooses a timestamped directory. GPU index 0 is the default; `--gpu` and
+`--index` provide explicit multi-GPU selection.
 
 ## Evidence path
 
@@ -112,6 +123,10 @@ parameters, which excludes unrelated engine objects and stale views.
 
 ## Physical acquisition
 
+The CLI scans `/proc` command lines for vLLM `EngineCore`, reads that process's
+memory directly, and rejects unsupported Python ABIs before recovery. It then
+selects the same GPU through NVML for acquisition and verification.
+
 For each unique named parameter, the tool issues `DUMPIT_GPU_IOC_TRANSLATE` and
 reads every returned physical extent. Requests are capped at 65,536 extents,
 the kernel ABI limit. Reads use 4 KiB alignment and never assume that adjacent
@@ -121,7 +136,9 @@ match, size-only attribution, or flat-VA fallback is used.
 The manifest records both namespace and host PIDs, process start time, tensor
 implementation/storage/Python object addresses, post-layout dtype/shape/strides,
 storage offset, GPU VA, storage size, and GPU UUID. Numbered payload files
-contain every byte described by the physical extent list.
+contain every byte described by the physical extent list. After all payloads
+are written, the same process verifies the manifest against live physical VRAM;
+a successful command ends with `VERIFY OK`.
 
 ## Validated result
 

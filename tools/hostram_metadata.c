@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "dumpit_gpu_uapi.h"
+#include "hostram_metadata.h"
 #include "hostram_scan.h"
 #include "nvml_info.h"
 
@@ -703,7 +704,39 @@ static int supported_python_abi(pid_t pid)
 	return 1;
 }
 
-int main(int argc, char **argv)
+int dumpit_gpu_hostram_select_process(const struct dumpit_engine_list *engines,
+				      pid_t requested_pid, bool have_requested_pid,
+				      pid_t *pid)
+{
+	pid_t found = 0;
+	size_t matches = 0;
+
+	if (have_requested_pid) {
+		*pid = requested_pid;
+		return 0;
+	}
+	for (size_t i = 0; i < engines->count; ++i) {
+		const struct dumpit_engine_info *engine = &engines->items[i];
+		if (strcmp(engine->name, "vLLM") ||
+		    !strstr(engine->command, "VLLM::EngineCore"))
+			continue;
+		found = (pid_t)engine->pid;
+		++matches;
+	}
+	if (matches != 1) {
+		if (!matches)
+			fprintf(stderr, "No running vLLM EngineCore process found\n");
+		else
+			fprintf(stderr, "Found %zu vLLM EngineCore processes; use --pid to select one\n",
+				matches);
+		return -1;
+	}
+	*pid = found;
+	return 0;
+}
+
+int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
+			       const char *gpu_uuid)
 {
 	struct process p; struct dict_index index = {0}; struct module_list modules = {0};
 	struct link_list candidates = {0};
@@ -711,11 +744,7 @@ int main(int argc, char **argv)
 	struct hostram_tensor *tensors;
 	size_t count = 0;
 	char path[64];
-	if (argc != 3 && argc != 4) {
-		fprintf(stderr, "usage: %s PID OUTPUT_DIRECTORY [GPU_UUID]\n", argv[0]);
-		return 2;
-	}
-	p.pid = (pid_t)strtol(argv[1], NULL, 0);
+	p.pid = pid;
 	snprintf(path, sizeof(path), "/proc/%d/mem", p.pid);
 	p.fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (p.fd < 0) { perror("open mem"); return 1; }
@@ -891,6 +920,6 @@ int main(int argc, char **argv)
 		fprintf(stderr, "selected model root 0x%" PRIx64 " with %zu named records\n",
 			best_root, named);
 	}
-	return acquire_parameters(parameters, count, argv[2], argc == 4 ? argv[3] : NULL,
+	return acquire_parameters(parameters, count, output_directory, gpu_uuid,
 				  p.pid, model_class);
 }

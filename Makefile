@@ -3,10 +3,8 @@ NVIDIA_SRC ?= /usr/src/nvidia-open
 NVIDIA_VERSION ?= $(shell sed -n 's/^NVIDIA_VERSION = //p' $(NVIDIA_SRC)/version.mk)
 NVIDIA_UVM_SRCVERSION ?= $(shell modinfo -F srcversion nvidia_uvm 2>/dev/null)
 CC ?= cc
-CLI_SOURCES := tools/dumpit-gpu.c tools/forensics.c tools/runtime_map.c tools/q8.c tools/format.c tools/engine_info.c tools/output.c tools/metadata.c tools/nvml_info.c tools/banner.c
-CLI_HEADERS := include/dumpit_gpu_uapi.h tools/forensics.h tools/runtime_map.h tools/q8.h tools/format.h tools/engine_info.h tools/output.h tools/metadata.h tools/nvml_info.h tools/banner.h
-HOSTRAM_SOURCES := tools/hostram_metadata.c tools/hostram_scan.c tools/nvml_info.c
-HOSTRAM_HEADERS := include/dumpit_gpu_uapi.h tools/hostram_scan.h tools/nvml_info.h
+CLI_SOURCES := tools/dumpit-gpu.c tools/forensics.c tools/runtime_map.c tools/q8.c tools/format.c tools/engine_info.c tools/output.c tools/metadata.c tools/nvml_info.c tools/banner.c tools/hostram_metadata.c tools/hostram_scan.c
+CLI_HEADERS := include/dumpit_gpu_uapi.h tools/forensics.h tools/runtime_map.h tools/q8.h tools/format.h tools/engine_info.h tools/output.h tools/metadata.h tools/nvml_info.h tools/banner.h tools/hostram_metadata.h tools/hostram_scan.h
 
 .PHONY: all module tools nvidia-conftest clean test
 
@@ -26,15 +24,11 @@ module: nvidia-conftest
 		NVIDIA_VERSION=$(NVIDIA_VERSION) \
 		NVIDIA_UVM_SRCVERSION=$(NVIDIA_UVM_SRCVERSION) modules
 
-tools: dumpit-gpu dumpit-gpu-hostram
+tools: dumpit-gpu
 
 dumpit-gpu: $(CLI_SOURCES) $(CLI_HEADERS)
 	$(CC) -O2 -Wall -Wextra -Werror -std=c11 -D_FILE_OFFSET_BITS=64 \
 		-Iinclude -o $@ $(CLI_SOURCES) -lzstd -lnvidia-ml -lm
-
-dumpit-gpu-hostram: $(HOSTRAM_SOURCES) $(HOSTRAM_HEADERS)
-	$(CC) -O2 -Wall -Wextra -Werror -std=c11 -D_FILE_OFFSET_BITS=64 \
-		-Iinclude -Itools -o $@ $(HOSTRAM_SOURCES) -lnvidia-ml
 
 test-translate: tools/test_translate.c include/dumpit_gpu_uapi.h
 	$(CC) -O2 -Wall -Wextra -Werror -std=c11 -D_FILE_OFFSET_BITS=64 \
