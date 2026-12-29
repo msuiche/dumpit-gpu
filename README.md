@@ -388,8 +388,26 @@ offset, and GPU VA, then reconstructs parameter names through CPython's
 inline dictionaries and managed-dictionary pre-headers, preserves first
 registration order for aliases, and selects the primary model's module root.
 It then translates every GPU VA through UVM and writes `runtime.jsonl` plus
-complete physical-payload files. The CPython 3.14 and measured PyTorch layouts
-are version-locked; other Python ABIs are rejected.
+complete physical-payload files. Each tensor record also preserves every UVM
+physical extent. The CPython 3.14 and measured PyTorch layouts are
+version-locked; other Python ABIs are rejected.
+
+### SafeTensors extraction from acquired VRAM
+
+The same binary reconstructs a source-layout SafeTensors file offline from the
+manifest and VRAM payloads:
+
+```sh
+./dumpit-gpu --extract /var/lib/dumpit-gpu/stock-runtime/runtime.jsonl \
+  --output /var/lib/dumpit-gpu/model.safetensors
+```
+
+Extraction restores source tensor names, splits fused projections, and reverses
+validated Humming W4A16, Humming scale/bias, and CUTLASS block-scale layouts. It
+requires no engine, GPU, PID, Python, or kernel module. The output preserves the
+live runtime weights; backend-derived reciprocal scales can differ from the
+original checkpoint by one ULP and are not replaced with guessed values. See
+`docs/safetensors-extraction.md` for the evidence path and recovery boundaries.
 
 The optional connector `tools/connectors/vllm_sitecustomize.py` is ground truth
 for validation only. It is not required by acquisition, verification, or diff.

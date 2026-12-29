@@ -21,39 +21,13 @@
 #include <unistd.h>
 
 #include "format.h"
+#include "progress.h"
 #include "runtime_map.h"
 
 #define RUNTIME_MAX_RECORDS 1000000U
 #define RUNTIME_MAX_LINE (1024U * 1024U)
 #define RUNTIME_MAX_EXTENTS 65536U
 #define RUNTIME_MAX_TENSOR_BYTES (1ULL << 30)
-
-struct runtime_record {
-	char *name;
-	char *kind;
-	char *payload;
-	char *gpu_uuid;
-	uint64_t bytes;
-	uint64_t gpu_va;
-	uint64_t storage_va;
-	uint64_t storage_bytes;
-	struct dumpit_gpu_physical_extent *extents;
-	uint32_t extent_count;
-	uint32_t page_size;
-	bool supported;
-};
-
-struct runtime_manifest {
-	struct runtime_record *records;
-	size_t count;
-	char *directory;
-	char *source_model;
-	char *model_class;
-	uint64_t pid;
-	uint64_t host_pid;
-	uint64_t start_time;
-	uint64_t generation;
-};
 
 static int read_at(int fd, uint64_t offset, void *data, size_t size,
 		   uint64_t limit)
@@ -220,6 +194,7 @@ static void free_manifest(struct runtime_manifest *manifest)
 		free(manifest->records[i].kind);
 		free(manifest->records[i].payload);
 		free(manifest->records[i].gpu_uuid);
+		free(manifest->records[i].dtype);
 		free(manifest->records[i].extents);
 	}
 	free(manifest->records);
@@ -227,6 +202,44 @@ static void free_manifest(struct runtime_manifest *manifest)
 	free(manifest->source_model);
 	free(manifest->model_class);
 	memset(manifest, 0, sizeof(*manifest));
+}
+
+static int json_u64_array(const char *line, const char *key, uint64_t *values,
+			  uint32_t *count)
+{
+	const char *p = json_value(line, key);
+	uint32_t used = 0;
+
+	if (!p || *p++ != '[')
+		return -1;
+	while (isspace((unsigned char)*p))
+		++p;
+	if (*p == ']') {
+		*count = 0;
+		return 0;
+	}
+	for (;;) {
+		char *end;
+		unsigned long long value;
+		if (used >= DUMPIT_RUNTIME_MAX_DIMENSIONS)
+			return -1;
+		errno = 0;
+		value = strtoull(p, &end, 0);
+		if (errno || end == p)
+			return -1;
+		values[used++] = value;
+		p = end;
+		while (isspace((unsigned char)*p))
+			++p;
+		if (*p == ']') {
+			*count = used;
+			return 0;
+		}
+		if (*p++ != ',')
+			return -1;
+		while (isspace((unsigned char)*p))
+			++p;
+	}
 }
 
 static int parse_manifest(const char *path, struct runtime_manifest *manifest)
@@ -295,6 +308,9 @@ static int parse_manifest(const char *path, struct runtime_manifest *manifest)
 		if (json_bool(object, "supported", &record->supported) ||
 		    json_u64(object, "bytes", &record->bytes, true))
 			goto out;
+		record->dtype = json_string(object, "dtype", false);
+		if (json_u64_array(object, "shape", record->dimensions, &record->ndim))
+			goto out;
 		if (!record->supported) {
 			++count;
 			continue;
@@ -323,6 +339,16 @@ out:
 	if (ret)
 		free_manifest(manifest);
 	return ret;
+}
+
+int dumpit_gpu_runtime_load(const char *path, struct runtime_manifest *manifest)
+{
+	return parse_manifest(path, manifest);
+}
+
+void dumpit_gpu_runtime_free(struct runtime_manifest *manifest)
+{
+	free_manifest(manifest);
 }
 
 static int selection_uuid(const struct dumpit_gpu_select *selection,
@@ -579,17 +605,27 @@ int dumpit_gpu_runtime_verify(int device,
 
 	if (read_size < 8192 || parse_manifest(manifest_path, &manifest))
 		goto out;
-	printf("Runtime metadata verification\n"
-	       "  Manifest: %s\n  Model: %s\n  PID: %" PRIu64
-	       "\n  Generation: %" PRIu64 "\n  Tensors: %zu\n"
-	       "  Mapping: GPU VA -> external allocation -> Blackwell PTE -> physical extents\n"
-	       "  Scope: mapped weight payloads; activation/steering execution is not assessed.\n",
-	       manifest_path, manifest.source_model ? manifest.source_model : "unknown",
-	       manifest.pid, manifest.generation, manifest.count);
+	{
+		char tensors[32], generation[32];
+		dumpit_format_count(manifest.count, tensors, sizeof(tensors));
+		dumpit_format_count(manifest.generation, generation, sizeof(generation));
+		dumpit_progress_row("Verification setup", "INFO",
+			"%s tensors | namespace PID %" PRIu64 " | generation %s",
+			tensors, manifest.pid, generation);
+		dumpit_progress_row("Verification manifest", "INFO", "%s", manifest_path);
+	}
 	if (resolve_manifest_pid(&manifest) ||
 	    translate_records(device, selection, &manifest) ||
 	    allocate_buffers(&expected, &actual, read_size, &buffer_size))
 		goto out;
+	{
+		uint64_t extents = 0;
+		char extents_text[32];
+		for (size_t i = 0; i < manifest.count; ++i)
+			extents += manifest.records[i].extent_count;
+		dumpit_format_count(extents, extents_text, sizeof(extents_text));
+		dumpit_progress_row("UVM extent map", "OK", "%s physical extents resolved", extents_text);
+	}
 	for (size_t i = 0; i < manifest.count; ++i) {
 		struct runtime_record *record = &manifest.records[i];
 		uint64_t different = 0;
@@ -605,28 +641,37 @@ int dumpit_gpu_runtime_verify(int device,
 		dumpit_format_bytes(record->bytes, bytes, sizeof(bytes));
 		if (different) {
 			++mismatched;
-			printf("MISMATCH  %-64s %10s  %12" PRIu64 " B\n",
+			fprintf(stderr, "MISMATCH  %-64s %10s  %12" PRIu64 " B\n",
 			       record->name, bytes, different);
 		} else {
 			++matched;
 		}
 		compared += record->bytes;
+		if ((matched + mismatched + unmapped) % 256 == 0) {
+			char done[32], bytes[32];
+			dumpit_format_count(matched + mismatched + unmapped, done, sizeof(done));
+			dumpit_format_bytes(compared, bytes, sizeof(bytes));
+			dumpit_progress_row("Verify payloads", "RUN", "%s tensors | %s compared", done, bytes);
+		}
 	}
 	{
-		char bytes[32];
+		char bytes[32], matched_text[32], mismatched_text[32], unmapped_text[32];
 		dumpit_format_bytes(compared, bytes, sizeof(bytes));
-		printf("VERIFY SUMMARY: %" PRIu64 " matched, %" PRIu64 " mismatched, %"
-		       PRIu64 " unmapped; %s compared.\n",
-		       matched, mismatched, unmapped, bytes);
+		dumpit_format_count(matched, matched_text, sizeof(matched_text));
+		dumpit_format_count(mismatched, mismatched_text, sizeof(mismatched_text));
+		dumpit_format_count(unmapped, unmapped_text, sizeof(unmapped_text));
+		dumpit_progress_row("Self-integrity", mismatched || unmapped ? "FAIL" : "OK",
+			"%s matched | %s mismatched | %s unmapped | %s compared",
+			matched_text, mismatched_text, unmapped_text, bytes);
 	}
 	if (mismatched) {
-		puts("VERIFY MISMATCH");
+		fprintf(stderr, "VERIFY MISMATCH\n");
 		ret = 3;
 	} else if (unmapped || !matched) {
-		puts("VERIFY INCOMPLETE");
+		fprintf(stderr, "VERIFY INCOMPLETE\n");
 		ret = 1;
 	} else {
-		puts("VERIFY OK");
+		fprintf(stderr, "VERIFY OK\n");
 		ret = 0;
 	}
 out:

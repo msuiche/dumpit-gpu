@@ -24,7 +24,7 @@ struct hostram_tensor {
 };
 
 int hostram_scan_tensors(pid_t pid, struct hostram_tensor **tensors,
-			 size_t *count);
+			 size_t *count, uint64_t *host_bytes_read);
 uint32_t hostram_dtype_size(uint32_t type);
 
 #endif

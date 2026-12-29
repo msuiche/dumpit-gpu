@@ -18,9 +18,11 @@
 #include <unistd.h>
 
 #include "dumpit_gpu_uapi.h"
+#include "format.h"
 #include "hostram_metadata.h"
 #include "hostram_scan.h"
 #include "nvml_info.h"
+#include "progress.h"
 
 #define CHUNK_SIZE (1024 * 1024)
 #define PY_DICT_TYPE 0xa1f440ULL
@@ -528,12 +530,16 @@ static int write_all(int fd, const unsigned char *data, size_t size)
 
 static int capture_payload(int device, const struct dumpit_gpu_select *selection,
 			   pid_t pid, const struct hostram_tensor *tensor,
-			   const char *path, unsigned char *buffer, size_t buffer_size)
+			   const char *path, unsigned char *buffer, size_t buffer_size,
+			   struct dumpit_gpu_physical_extent **extents_out,
+			   uint32_t *extent_count_out)
 {
 	struct dumpit_gpu_translate request = {0};
 	struct dumpit_gpu_physical_extent *extents = NULL;
 	uint64_t max_extents = tensor->bytes / 4096 + 2;
 	int fd = -1, ret = -1;
+	*extents_out = NULL;
+	*extent_count_out = 0;
 	if (!tensor->bytes || max_extents > UINT32_MAX) return -1;
 	if (max_extents > 65536) max_extents = 65536;
 	extents = calloc((size_t)max_extents, sizeof(*extents));
@@ -566,6 +572,9 @@ static int capture_payload(int device, const struct dumpit_gpu_select *selection
 	}
 	if (close(fd)) { fd = -1; goto out; }
 	fd = -1;
+	*extents_out = extents;
+	*extent_count_out = request.extent_count;
+	extents = NULL;
 	ret = 0;
 out:
 	if (fd >= 0) { close(fd); unlink(path); }
@@ -591,8 +600,9 @@ static int acquire_parameters(struct parameter *parameters, size_t count,
 	struct dumpit_gpu_select selection = {0};
 	char nvidia_path[64], manifest_path[4096], payload_path[4096];
 	unsigned char *buffer = NULL;
-	size_t named = 0, captured = 0, unmapped = 0;
-	uint64_t captured_bytes = 0;
+	size_t captured = 0, unmapped = 0, total_named = 0;
+	uint64_t captured_bytes = 0, extent_total = 0;
+	double started;
 	int nvidia = -1, device = -1, ret = 1;
 	FILE *manifest = NULL;
 	if (gpu_metadata_select(uuid, 0, &gpu) || parse_uuid(gpu.uuid, selection.uuid)) {
@@ -621,6 +631,25 @@ static int acquire_parameters(struct parameter *parameters, size_t count,
 	}
 	buffer = malloc(16 * 1024 * 1024 + 4095);
 	if (!buffer) goto out;
+	for (size_t i = 0; i < count; ++i) {
+		int duplicate = 0;
+		if (parameters[i].module < 0 || !parameters[i].name[0]) continue;
+		for (size_t j = 0; j < i; ++j)
+			if (parameters[j].module >= 0 &&
+			    !strcmp(parameters[j].name, parameters[i].name)) {
+				duplicate = 1;
+				break;
+			}
+		if (!duplicate) ++total_named;
+	}
+	{
+		char total_text[32];
+		dumpit_format_count(total_named, total_text, sizeof(total_text));
+		dumpit_progress_row("UVM translation", "INFO",
+			"GPU VA -> external allocation -> Blackwell PTE -> physical extents");
+		dumpit_progress_row("Physical capture", "RUN", "0 / %s tensors", total_text);
+	}
+	started = dumpit_progress_now();
 	fprintf(manifest,
 		"{\"format\":\"dumpit-gpu-runtime-v1\",\"pid\":%" PRIu64
 		",\"host_pid\":%d,\"start_time\":%" PRIu64
@@ -632,6 +661,8 @@ static int acquire_parameters(struct parameter *parameters, size_t count,
 		struct parameter *parameter = &parameters[i];
 		const struct hostram_tensor *tensor = &parameter->tensor;
 		char payload[32];
+		struct dumpit_gpu_physical_extent *extents = NULL;
+		uint32_t extent_count = 0;
 		int duplicate = 0, mapped;
 		if (parameter->module < 0 || !parameter->name[0]) continue;
 		for (size_t j = 0; j < i; ++j)
@@ -639,11 +670,10 @@ static int acquire_parameters(struct parameter *parameters, size_t count,
 				duplicate = 1; break;
 			}
 		if (duplicate) continue;
-		++named;
 		snprintf(payload, sizeof(payload), "%05zu.bin", captured + unmapped);
 		snprintf(payload_path, sizeof(payload_path), "%s/%s", directory, payload);
 		mapped = capture_payload(device, &selection, pid, tensor, payload_path,
-					 buffer, 16 * 1024 * 1024) == 0;
+					 buffer, 16 * 1024 * 1024, &extents, &extent_count) == 0;
 		fprintf(manifest, "{\"tensor\":{\"name\":");
 		json_string(manifest, parameter->name);
 		fprintf(manifest,
@@ -667,18 +697,52 @@ static int acquire_parameters(struct parameter *parameters, size_t count,
 				tensor->gpu_va - tensor->storage_va, tensor->storage_bytes, gpu.uuid);
 			++captured;
 			captured_bytes += tensor->bytes;
+			extent_total += extent_count;
 		} else {
 			fputs("\"reason\":\"UVM translation or physical read failed\",", manifest);
 			++unmapped;
 		}
 		fprintf(manifest, "\"tensor_impl\":\"0x%" PRIx64
-			"\",\"storage_impl\":\"0x%" PRIx64 "\",\"pyobj\":\"0x%" PRIx64 "\"}}\n",
+			"\",\"storage_impl\":\"0x%" PRIx64 "\",\"pyobj\":\"0x%" PRIx64 "\"",
 			tensor->tensor_impl, tensor->storage_impl, tensor->pyobj);
+		if (mapped) {
+			fputs(",\"physical_extents\":[", manifest);
+			for (uint32_t j = 0; j < extent_count; ++j)
+				fprintf(manifest,
+					"%s{\"gpu_va\":%" PRIu64 ",\"physical_offset\":%" PRIu64
+					",\"length\":%" PRIu64 "}", j ? "," : "",
+					(uint64_t)extents[j].gpu_va,
+					(uint64_t)extents[j].physical_offset,
+					(uint64_t)extents[j].length);
+			fputs("]", manifest);
+		}
+		fputs("}}\n", manifest);
+		free(extents);
+		if ((captured + unmapped) % 128 == 0 || captured + unmapped == total_named) {
+			char done_text[32], total_text[32], bytes_text[32], extents_text[32];
+			dumpit_format_count(captured + unmapped, done_text, sizeof(done_text));
+			dumpit_format_count(total_named, total_text, sizeof(total_text));
+			dumpit_format_bytes(captured_bytes, bytes_text, sizeof(bytes_text));
+			dumpit_format_count(extent_total, extents_text, sizeof(extents_text));
+			dumpit_progress_row("Physical capture", "RUN",
+				"%s / %s tensors | %s | %s extents | %.2fs",
+				done_text, total_text, bytes_text, extents_text,
+				dumpit_progress_now() - started);
+		}
 	}
 	if (fclose(manifest)) { manifest = NULL; goto out; }
 	manifest = NULL;
-	printf("HOSTRAM SUMMARY: %zu named, %zu captured, %zu unmapped; %" PRIu64
-	       " payload bytes.\n", named, captured, unmapped, captured_bytes);
+	{
+		char captured_text[32], unmapped_text[32], bytes_text[32], extents_text[32];
+		dumpit_format_count(captured, captured_text, sizeof(captured_text));
+		dumpit_format_count(unmapped, unmapped_text, sizeof(unmapped_text));
+		dumpit_format_bytes(captured_bytes, bytes_text, sizeof(bytes_text));
+		dumpit_format_count(extent_total, extents_text, sizeof(extents_text));
+		dumpit_progress_row("Physical capture", unmapped ? "FAIL" : "OK",
+			"%s captured | %s unmapped | %s | %s extents | %.2fs",
+			captured_text, unmapped_text, bytes_text, extents_text,
+			dumpit_progress_now() - started);
+	}
 	ret = captured && !unmapped ? 0 : 1;
 out:
 	if (manifest) fclose(manifest);
@@ -743,13 +807,26 @@ int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
 	struct parameter *parameters;
 	struct hostram_tensor *tensors;
 	size_t count = 0;
+	uint64_t host_bytes = 0;
+	double started;
 	char path[64];
 	p.pid = pid;
 	snprintf(path, sizeof(path), "/proc/%d/mem", p.pid);
 	p.fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (p.fd < 0) { perror("open mem"); return 1; }
 	if (!supported_python_abi(p.pid)) return 1;
-	if (hostram_scan_tensors(p.pid, &tensors, &count) || !count) return 1;
+	dumpit_progress_row("ABI validation", "OK", "CPython 3.14 | measured PyTorch layout");
+	dumpit_progress_row("Tensor scan", "RUN", "Reading writable host mappings");
+	started = dumpit_progress_now();
+	if (hostram_scan_tensors(p.pid, &tensors, &count, &host_bytes) || !count) return 1;
+	{
+		char count_text[32], bytes_text[32], host_text[32];
+		dumpit_format_count(count, count_text, sizeof(count_text));
+		dumpit_format_bytes(host_bytes, bytes_text, sizeof(bytes_text));
+		dumpit_format_count(host_bytes, host_text, sizeof(host_text));
+		dumpit_progress_row("Tensor scan", "OK", "%s candidates | %s (%s bytes) | %.2fs",
+			count_text, bytes_text, host_text, dumpit_progress_now() - started);
+	}
 	parameters = calloc(count, sizeof(*parameters));
 	if (!parameters) return 1;
 	for (size_t i = 0; i < count; ++i) {
@@ -759,10 +836,15 @@ int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
 		parameters[i].module = -1;
 	}
 	free(tensors);
-	fprintf(stderr, "indexing %zu parameters\n", count);
+	dumpit_progress_row("Dictionary index", "RUN", "Indexing parameter references");
 	if (dict_index_build(&p, &index, parameters, count, &candidates)) return 1;
-	fprintf(stderr, "indexed %zu dictionaries and %zu parameter references\n",
-		index.count, candidates.count);
+	{
+		char dictionaries[32], references[32];
+		dumpit_format_count(index.count, dictionaries, sizeof(dictionaries));
+		dumpit_format_count(candidates.count, references, sizeof(references));
+		dumpit_progress_row("Dictionary index", "OK", "%s dictionaries | %s parameter references",
+			dictionaries, references);
+	}
 	size_t dict_count = 0; uint64_t *dicts = malloc((candidates.count + 1) * sizeof(*dicts));
 	for (size_t i = 0; i < candidates.count; ++i) {
 		candidates.items[i].dict = dict_for_entry(&p, &index,
@@ -772,9 +854,16 @@ int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
 	unique_values(dicts, &dict_count);
 	struct value_set dict_set; set_init(&dict_set, dicts, dict_count);
 	struct link_list parent_links = {0};
-	fprintf(stderr, "finding _parameters owners (%zu dictionaries)\n", dict_count);
+	dumpit_progress_row("Parameter edges", "RUN", "Resolving _parameters dictionaries");
 	scan_links(&p, &index, &dict_set, "_parameters", &parent_links);
 	scan_split_links(&p, &index, &dict_set, "_parameters", &parent_links); set_free(&dict_set);
+	{
+		char dictionaries[32], links[32];
+		dumpit_format_count(dict_count, dictionaries, sizeof(dictionaries));
+		dumpit_format_count(parent_links.count, links, sizeof(links));
+		dumpit_progress_row("Parameter edges", "OK", "%s candidate dictionaries | %s ownership links",
+			dictionaries, links);
+	}
 	for (size_t i = 0; i < candidates.count; ++i) for (size_t j = 0; j < parent_links.count; ++j)
 		if (parent_links.items[j].value == candidates.items[i].dict) {
 			struct parameter *parameter = &parameters[candidates.items[i].module];
@@ -788,7 +877,6 @@ int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
 	for (size_t i = 0; i < parent_count; ++i) parents[i] = parent_links.items[i].dict;
 	unique_values(parents, &parent_count);
 	struct value_set parent_set; set_init(&parent_set, parents, parent_count);
-	fprintf(stderr, "finding parameter modules (%zu dictionaries)\n", parent_count);
 	scan_modules(&p, &parent_set, &modules); set_free(&parent_set);
 	struct link_list inline_parameters = {0};
 	struct value_set inline_dict_set; set_init(&inline_dict_set, dicts, dict_count);
@@ -804,8 +892,14 @@ int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
 				snprintf(parameter->key, sizeof(parameter->key), "%s", candidates.items[i].key);
 				break;
 			}
-	fprintf(stderr, "found %zu modules (%zu inline parameter owners); recovering parents\n",
-		modules.count, inline_parameters.count);
+	{
+		char module_text[32], inline_text[32];
+		dumpit_format_count(modules.count, module_text, sizeof(module_text));
+		dumpit_format_count(inline_parameters.count, inline_text, sizeof(inline_text));
+		dumpit_progress_row("Parameter modules", "OK", "%s modules | %s inline owners",
+			module_text, inline_text);
+	}
+	dumpit_progress_row("Module graph", "RUN", "Recovering parent paths");
 	for (unsigned int depth = 0; depth < 16; ++depth) {
 		struct link_list child_links = {0}, module_links = {0};
 		size_t active_count = 0; uint64_t *active = malloc((modules.count + 1) * sizeof(*active));
@@ -854,8 +948,12 @@ int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
 						++resolved; break;
 					}
 		}
-		fprintf(stderr, "depth %u: %zu active, +%zu modules, %u inline parents\n",
-			depth, active_count, modules.count - before, resolved);
+		{
+			char label[40];
+			snprintf(label, sizeof(label), "Module graph depth %u", depth);
+			dumpit_progress_row(label, "OK", "%zu active | +%zu modules | %u resolved parents",
+				active_count, modules.count - before, resolved);
+		}
 		free(active); free(md); free(pd); free(child_links.items); free(module_links.items); free(inline_parents.items);
 		if (!resolved && modules.count == before) break;
 	}
@@ -890,7 +988,17 @@ int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
 			parameters[i].root = root >= 0 ? modules.items[root].address : 0;
 		}
 	}
-	fprintf(stderr, "named %zu/%zu parameters using %zu modules\n", named, count, modules.count);
+	{
+		char named_text[32], total_text[32];
+		dumpit_format_count(named, named_text, sizeof(named_text));
+		dumpit_format_count(count, total_text, sizeof(total_text));
+		{
+			char module_text[32];
+			dumpit_format_count(modules.count, module_text, sizeof(module_text));
+			dumpit_progress_row("Parameter names", "OK", "%s / %s named | %s modules",
+				named_text, total_text, module_text);
+		}
+	}
 	if (!named) return 1;
 	{
 		uint64_t best_root = 0;
@@ -917,8 +1025,12 @@ int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
 						model_class = modules.items[j].class_name;
 			}
 		}
-		fprintf(stderr, "selected model root 0x%" PRIx64 " with %zu named records\n",
-			best_root, named);
+		{
+			char records[32];
+			dumpit_format_count(named, records, sizeof(records));
+			dumpit_progress_row("Primary model", "OK", "%s records | root 0x%" PRIx64 " | %s",
+				records, best_root, model_class);
+		}
 	}
 	return acquire_parameters(parameters, count, output_directory, gpu_uuid,
 				  p.pid, model_class);

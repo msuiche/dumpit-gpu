@@ -108,7 +108,7 @@ static int append_tensor(struct hostram_tensor **tensors, size_t *count,
 }
 
 int hostram_scan_tensors(pid_t pid, struct hostram_tensor **tensors,
-			 size_t *count)
+			 size_t *count, uint64_t *host_bytes_read)
 {
 	char line[4096], permissions[8], path[1024], proc_path[64];
 	uint64_t start, end, inode, bytes_read = 0;
@@ -118,6 +118,7 @@ int hostram_scan_tensors(pid_t pid, struct hostram_tensor **tensors,
 
 	*tensors = NULL;
 	*count = 0;
+	*host_bytes_read = 0;
 	snprintf(proc_path, sizeof(proc_path), "/proc/%d/mem", pid);
 	fd = open(proc_path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) {
@@ -138,25 +139,31 @@ int hostram_scan_tensors(pid_t pid, struct hostram_tensor **tensors,
 			   &start, &end, permissions, &inode, path) < 4 ||
 		    strcmp(permissions, "rw-p"))
 			continue;
-		buffer = malloc(SCAN_CHUNK);
+		buffer = malloc(SCAN_CHUNK + 176);
 		if (!buffer)
 			goto out;
 		for (uint64_t offset = start; offset < end;) {
-			size_t size = end - offset > SCAN_CHUNK ? SCAN_CHUNK : (size_t)(end - offset);
-			if (read_memory(fd, offset, buffer, size)) {
-				offset += size;
+			size_t prefix = offset == start ? 0 : 176;
+			uint64_t read_start = offset - prefix;
+			size_t size = end - read_start > SCAN_CHUNK + prefix ?
+				SCAN_CHUNK + prefix : (size_t)(end - read_start);
+			if (read_memory(fd, read_start, buffer, size)) {
+				offset += SCAN_CHUNK;
 				continue;
 			}
-			bytes_read += size;
+			bytes_read += size - prefix;
 			for (size_t i = 16; i + 176 <= size; i += 8) {
 				const struct tensor_impl *tensor =
 					(const struct tensor_impl *)(buffer + i - 16);
 				struct hostram_tensor recovered = {0};
-				uint32_t element_size = dtype_size(
+				uint32_t element_size;
+				if (i - 16 + 176 <= prefix)
+					continue;
+				element_size = dtype_size(
 					load_u16((const unsigned char *)&tensor->qword[20]));
 				if (!element_size || !plausible_tensor(tensor))
 					continue;
-				recovered.tensor_impl = offset + i - 16;
+				recovered.tensor_impl = read_start + i - 16;
 				recovered.storage_impl = tensor->qword[2];
 				if (!valid_storage(fd, recovered.storage_impl,
 						   &recovered.storage_va, &recovered.storage_bytes))
@@ -176,12 +183,11 @@ int hostram_scan_tensors(pid_t pid, struct hostram_tensor **tensors,
 					goto out;
 				}
 			}
-			offset += size;
+			offset += size - prefix;
 		}
 		free(buffer);
 	}
-	fprintf(stderr, "TensorImpl scan: %zu tensors, %" PRIu64 " host bytes read\n",
-		*count, bytes_read);
+	*host_bytes_read = bytes_read;
 	ret = 0;
 out:
 	fclose(maps);
