@@ -656,7 +656,14 @@ static int acquire_parameters(struct parameter *parameters, size_t count,
 		",\"generation\":%" PRIu64 ",\"model_class\":",
 		process_namespace_pid(pid), pid, process_start_time(pid), (uint64_t)time(NULL));
 	json_string(manifest, model_class);
-	fputs(",\"source_model\":null,\"recovery\":\"host-ram-cpython-uvm\"}\n", manifest);
+	fputs(",\"source_model\":null,\"recovery\":\"host-ram-cpython-uvm\""
+		",\"evidence_origins\":{"
+		"\"tensor_metadata\":{\"origin\":\"host_ram\",\"access\":\"/proc/PID/mem\""
+		",\"objects\":[\"TensorImpl\",\"StorageImpl\",\"PyObject\"]},"
+		"\"tensor_payloads\":{\"origin\":\"gpu_vram\",\"access\":\"dumpit_gpu\""
+		",\"translation\":\"NVIDIA UVM PTE\",\"extent_field\":\"physical_extents\"},"
+		"\"safetensors_container\":{\"origin\":\"regenerated\""
+		",\"original_header\":\"not_acquired\"}}}\n", manifest);
 	for (size_t i = 0; i < count; ++i) {
 		struct parameter *parameter = &parameters[i];
 		const struct hostram_tensor *tensor = &parameter->tensor;
@@ -677,8 +684,9 @@ static int acquire_parameters(struct parameter *parameters, size_t count,
 		fprintf(manifest, "{\"tensor\":{\"name\":");
 		json_string(manifest, parameter->name);
 		fprintf(manifest,
-			",\"kind\":\"parameter\",\"bytes\":%" PRIu64 ",\"shape\":[",
-			tensor->bytes);
+			",\"kind\":\"parameter\",\"metadata_origin\":\"host_ram\""
+			",\"payload_origin\":\"%s\",\"bytes\":%" PRIu64 ",\"shape\":[",
+			mapped ? "gpu_vram" : "unavailable", tensor->bytes);
 		for (uint32_t d = 0; d < tensor->ndim; ++d)
 			fprintf(manifest, "%s%" PRIu64, d ? "," : "", tensor->dimensions[d]);
 		fputs("],\"dtype\":", manifest);
