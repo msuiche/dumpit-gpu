@@ -13,7 +13,13 @@ sudo ./dumpit-gpu --hostram /var/lib/dumpit-gpu/stock-runtime
 No PID argument is required. `--pid` selects an engine only when discovery
 finds multiple `EngineCore` processes. If the output directory is omitted,
 DumpIt chooses a timestamped directory. GPU index 0 is the default; `--gpu` and
-`--index` provide explicit multi-GPU selection.
+`--index` provide explicit multi-GPU selection. When one engine owns multiple
+model graphs, `--model-index N` selects a root by descending named-tensor
+count. The validated DFlash target is index 0 and its draft model is index 1:
+
+```sh
+sudo ./dumpit-gpu --hostram --model-index 1 /var/lib/dumpit-gpu/draft-runtime
+```
 
 ## Evidence path
 

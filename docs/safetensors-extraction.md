@@ -42,9 +42,13 @@ fused projections:
 |---|---|
 | `qkv_gate_proj` | `q_proj`, `k_proj`, `v_proj`, `gate_proj` |
 | `gate_up_proj` | `gate_proj`, `up_proj` |
-| vision `qkv_proj` | `q_proj`, `k_proj`, `v_proj` |
+| vision/draft `qkv_proj` | `q_proj`, `k_proj`, `v_proj` |
 
-Gate/up partitions are equal, as are vision Q/K/V partitions. For the fused
+Gate/up partitions are equal, as are vision and draft Q/K/V partitions. Draft
+`DFlash2Qwen3ForCausalLM` records use their checkpoint namespace without the
+target model's `model.language_model` prefix. Derived attention scales, context
+projections, mask embeddings, and runtime-only input scales are not emitted as
+checkpoint tensors. For the fused
 language attention layer, O-projection input size determines Q size, gate
 matches Q, and K/V divide the remaining rows equally. The corresponding scale
 and bias tensors use the same row boundaries.
@@ -101,6 +105,14 @@ The reconstructed file's SHA-256 is
 The canonical original and reconstructed tensor-stream hashes differ because of
 the 23 documented one-ULP runtime values; the complete byte comparison above
 identifies every difference rather than treating a file hash as integrity proof.
+
+The DFlash draft acquisition recovered 196 runtime records with zero unmapped
+tensors. Extraction produced all 153 source tensors with matching names,
+shapes, and dtypes: 144 complete payload matches and nine one-ULP FP32 global
+scales. Its 1,870,224,520-byte file has SHA-256
+`ccf6b815e06e9ff056067b9728fc83814b5cc95bf7a88ca8a393bb099521f5b4`.
+Together, the validated production target and draft contain 2,899 exact tensor
+payloads and 32 documented one-ULP runtime scales, with no other differences.
 
 ## Scope
 

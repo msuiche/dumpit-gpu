@@ -387,6 +387,9 @@ offset, and GPU VA, then reconstructs parameter names through CPython's
 `_parameters` and `_modules` object graph. It handles combined, split, and
 inline dictionaries and managed-dictionary pre-headers, preserves first
 registration order for aliases, and selects the primary model's module root.
+For target-plus-draft configurations, `--model-index N` selects a model root
+by descending tensor count: index 0 is the target and index 1 is the draft in
+the validated DFlash configuration. Acquire each root into its own directory.
 It then translates every GPU VA through UVM and writes `runtime.jsonl` plus
 complete physical-payload files. Each tensor record also preserves every UVM
 physical extent. The CPython 3.14 and measured PyTorch layouts are

@@ -799,8 +799,20 @@ int dumpit_gpu_hostram_select_process(const struct dumpit_engine_list *engines,
 	return 0;
 }
 
+struct root_choice {
+	uint64_t address;
+	size_t count;
+};
+
+static int compare_roots(const void *left, const void *right)
+{
+	const struct root_choice *a = left, *b = right;
+	if (a->count != b->count) return a->count < b->count ? 1 : -1;
+	return a->address < b->address ? -1 : a->address != b->address;
+}
+
 int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
-			       const char *gpu_uuid)
+			       const char *gpu_uuid, size_t model_index)
 {
 	struct process p; struct dict_index index = {0}; struct module_list modules = {0};
 	struct link_list candidates = {0};
@@ -1001,35 +1013,42 @@ int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
 	}
 	if (!named) return 1;
 	{
-		uint64_t best_root = 0;
-		size_t best_count = 0;
+		struct root_choice *roots = calloc(named, sizeof(*roots));
+		size_t root_count = 0;
+		if (!roots) return 1;
 		for (size_t i = 0; i < count; ++i) if (parameters[i].name[0]) {
-			size_t root_count = 0;
-			for (size_t j = 0; j < count; ++j)
-				if (parameters[j].name[0] && parameters[j].root == parameters[i].root) ++root_count;
-			if (root_count > best_count) {
-				best_count = root_count;
-				best_root = parameters[i].root;
-			}
+			size_t root = 0;
+			while (root < root_count && roots[root].address != parameters[i].root) ++root;
+			if (root == root_count) roots[root_count++].address = parameters[i].root;
+			++roots[root].count;
 		}
+		qsort(roots, root_count, sizeof(*roots), compare_roots);
+		if (model_index >= root_count) {
+			fprintf(stderr, "Model index %zu is unavailable; discovered %zu model roots\n",
+				model_index, root_count);
+			free(roots);
+			return 1;
+		}
+		uint64_t selected_root = roots[model_index].address;
+		free(roots);
 		named = 0;
 		for (size_t i = 0; i < count; ++i) if (parameters[i].name[0]) {
-			if (parameters[i].root != best_root) {
+			if (parameters[i].root != selected_root) {
 				parameters[i].name[0] = '\0';
 				continue;
 			}
 			++named;
 			if (!strcmp(model_class, "unknown")) {
 				for (size_t j = 0; j < modules.count; ++j)
-					if (modules.items[j].address == best_root)
+					if (modules.items[j].address == selected_root)
 						model_class = modules.items[j].class_name;
 			}
 		}
 		{
 			char records[32];
 			dumpit_format_count(named, records, sizeof(records));
-			dumpit_progress_row("Primary model", "OK", "%s records | root 0x%" PRIx64 " | %s",
-				records, best_root, model_class);
+			dumpit_progress_row("Model selection", "OK", "index %zu | %s records | root 0x%" PRIx64 " | %s",
+				model_index, records, selected_root, model_class);
 		}
 	}
 	return acquire_parameters(parameters, count, output_directory, gpu_uuid,

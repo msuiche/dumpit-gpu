@@ -69,6 +69,8 @@ struct options {
 	bool auto_map;
 	bool hostram;
 	bool have_pid;
+	bool have_model_index;
+	size_t model_index;
 	pid_t hostram_pid;
 };
 
@@ -114,6 +116,8 @@ static void usage(const char *program)
 		"      --hostram         Discover vLLM, recover tensor metadata, acquire\n"
 		"                        exact physical payloads, and verify them\n"
 		"      --pid PID         EngineCore override for multi-engine hosts\n"
+		"      --model-index N   Zero-based model root by tensor count\n"
+		"                        (0: target/largest, 1: draft/second)\n"
 		"\n"
 		"Offline extraction:\n"
 		"      --extract PATH      Reconstruct source-layout SafeTensors from a\n"
@@ -350,6 +354,7 @@ int main(int argc, char **argv)
 		OPT_FILE_OFFSET,
 		OPT_HOSTRAM,
 		OPT_PID,
+		OPT_MODEL_INDEX,
 		OPT_EXTRACT,
 	};
 	static const struct option long_options[] = {
@@ -369,6 +374,7 @@ int main(int argc, char **argv)
 		{ "file-offset", required_argument, NULL, OPT_FILE_OFFSET },
 		{ "hostram", no_argument, NULL, OPT_HOSTRAM },
 		{ "pid", required_argument, NULL, OPT_PID },
+		{ "model-index", required_argument, NULL, OPT_MODEL_INDEX },
 		{ "extract", required_argument, NULL, OPT_EXTRACT },
 		{ "output", required_argument, NULL, 'f' },
 		{ "level", required_argument, NULL, 'l' },
@@ -506,6 +512,13 @@ int main(int argc, char **argv)
 			options.hostram_pid = (pid_t)parsed;
 			options.have_pid = true;
 			break;
+		case OPT_MODEL_INDEX:
+			if (options.have_model_index || parse_u64(optarg, &parsed) ||
+			    parsed > SIZE_MAX)
+				goto usage_error;
+			options.model_index = (size_t)parsed;
+			options.have_model_index = true;
+			break;
 		case 'v':
 			options.verbose = true;
 			break;
@@ -534,7 +547,7 @@ int main(int argc, char **argv)
 	     options.have_offset || options.have_size || options.have_file_offset ||
 	     options.nvidia_device))
 		goto usage_error;
-	if (options.have_pid && !options.hostram)
+	if ((options.have_pid || options.have_model_index) && !options.hostram)
 		goto usage_error;
 	if (options.extract_path &&
 	    (!options.output_path || options.hostram || options.verify_path ||
@@ -634,7 +647,8 @@ int main(int argc, char **argv)
 			dumpit_progress_row("GPU selection", "OK", "%s | %s", gpu.name, gpu.uuid);
 			dumpit_progress_row("Output directory", "INFO", "%s", options.output_path);
 		}
-		ret = dumpit_gpu_hostram_acquire(engine_pid, options.output_path, gpu.uuid);
+		ret = dumpit_gpu_hostram_acquire(engine_pid, options.output_path, gpu.uuid,
+						 options.model_index);
 		if (ret)
 			goto out;
 		if (snprintf(manifest_path, sizeof(manifest_path), "%s/runtime.jsonl",

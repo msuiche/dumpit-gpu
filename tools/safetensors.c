@@ -54,6 +54,7 @@ struct builder {
 	struct output_tensor *items;
 	size_t count;
 	size_t capacity;
+	bool draft_model;
 };
 
 static uint64_t dtype_size(const char *dtype)
@@ -218,8 +219,12 @@ static char *replace_all(const char *input, const char *needle, const char *repl
 	return output;
 }
 
-static char *source_name(const char *runtime)
+static char *source_name(const struct builder *builder, const char *runtime)
 {
+	if (builder->draft_model) {
+		if (!strncmp(runtime, "model.", 6)) runtime += 6;
+		return strdup(runtime);
+	}
 	static const struct { const char *from, *to; } replacements[] = {
 		{ "model.layers.", "model.language_model.layers." },
 		{ "model.embed_tokens.", "model.language_model.embed_tokens." },
@@ -372,7 +377,8 @@ static int add_projection(struct builder *builder, const struct runtime_record *
 	}
 	if (!strcmp(suffix, "weight_scale_2") || !strcmp(suffix, "input_scale")) {
 		size_t element = dtype_size(dtype);
-		uint32_t ndim = strstr(name, ".language_model.") && strstr(name, ".mlp.") ? 0 : 1;
+		uint32_t ndim = builder->draft_model ||
+			(strstr(name, ".language_model.") && strstr(name, ".mlp.")) ? 0 : 1;
 		if (!element || record->bytes < element ||
 		    (record->bytes > element && record->bytes < part_count * element))
 			return -1;
@@ -406,7 +412,7 @@ static int add_fused(struct builder *builder, const struct runtime_record *recor
 	weight = find_record(builder, weight_name);
 	if (!weight)
 		return -1;
-	mapped = source_name(runtime_prefix);
+	mapped = source_name(builder, runtime_prefix);
 	if (!mapped || snprintf(output_prefix, sizeof(output_prefix), "%s", mapped) >=
 	    (int)sizeof(output_prefix))
 		goto out;
@@ -435,11 +441,17 @@ static int build_outputs(struct builder *builder)
 		const char *name = record->name;
 		if (!record->supported || strcmp(record->kind, "parameter"))
 			continue;
-		if (strstr(name, ".qkv_gate_proj.")) {
-			static const char *const parts[] = {
+		if (strstr(name, ".qkv_gate_proj.") ||
+		    (strstr(name, ".qkv_proj.") && !strstr(name, ".attn.qkv_proj."))) {
+			static const char *const gated_parts[] = {
 				"q_proj", "k_proj", "v_proj", "gate_proj"
 			};
-			const char *split = strstr(name, ".qkv_gate_proj.");
+			static const char *const plain_parts[] = { "q_proj", "k_proj", "v_proj" };
+			const char *marker = strstr(name, ".qkv_gate_proj.") ?
+				".qkv_gate_proj." : ".qkv_proj.";
+			const char *const *parts = marker[5] == 'g' ? gated_parts : plain_parts;
+			size_t part_count = marker[5] == 'g' ? 4 : 3;
+			const char *split = strstr(name, marker);
 			char prefix[MAX_NAME], weight_name[MAX_NAME], o_name[MAX_NAME];
 			const struct runtime_record *weight, *o_weight;
 			uint64_t n, q, rows[4];
@@ -450,7 +462,7 @@ static int build_outputs(struct builder *builder)
 				return -1;
 			memcpy(prefix, name, prefix_len);
 			prefix[prefix_len] = '\0';
-			if (snprintf(weight_name, sizeof(weight_name), "%s.qkv_gate_proj.weight", prefix) >=
+			if (snprintf(weight_name, sizeof(weight_name), "%s%sweight", prefix, marker) >=
 			    (int)sizeof(weight_name) ||
 			    snprintf(o_name, sizeof(o_name), "%s.o_proj.weight", prefix) >=
 			    (int)sizeof(o_name))
@@ -467,12 +479,13 @@ static int build_outputs(struct builder *builder)
 				weight->dimensions[0];
 			q = !strcmp(o_weight->dtype, "torch.int32") ? o_weight->dimensions[0] * 16 :
 				o_weight->dimensions[1];
-			if (n < 2 * q || (n - 2 * q) % 2)
+			uint64_t attention_rows = part_count == 4 ? 2 * q : q;
+			if (n < attention_rows || (n - attention_rows) % 2)
 				return -1;
 			rows[0] = q;
-			rows[1] = rows[2] = (n - 2 * q) / 2;
-			rows[3] = q;
-			if (add_fused(builder, record, ".qkv_gate_proj.", parts, rows, 4)) {
+			rows[1] = rows[2] = (n - attention_rows) / 2;
+			if (part_count == 4) rows[3] = q;
+			if (add_fused(builder, record, marker, parts, rows, part_count)) {
 				fprintf(stderr, "Cannot map fused attention record %s\n", name);
 				return -1;
 			}
@@ -485,7 +498,8 @@ static int build_outputs(struct builder *builder)
 			const struct runtime_record *weight;
 			uint64_t n, rows[2];
 			size_t prefix_len = (size_t)(split - name);
-			if (derived_record(name) && !has_suffix(name, ".weight_global_scale"))
+			if ((derived_record(name) && !has_suffix(name, ".weight_global_scale")) ||
+			    (builder->draft_model && has_suffix(name, ".input_scale")))
 				continue;
 			if (has_suffix(name, ".weight_global_scale")) {
 				char scale_name[MAX_NAME];
@@ -513,14 +527,15 @@ static int build_outputs(struct builder *builder)
 				fprintf(stderr, "Missing MLP weight %s\n", weight_name);
 				return -1;
 			}
-			n = weight->dimensions[0];
+			n = !strcmp(weight->dtype, "torch.int32") ?
+				weight->dimensions[1] / 2 : weight->dimensions[0];
 			if (n % 2)
 				return -1;
 			rows[0] = rows[1] = n / 2;
 			if (has_suffix(name, ".weight_global_scale")) {
 				char *mapped;
 				weight_name[prefix_len] = '\0';
-				mapped = source_name(weight_name);
+				mapped = source_name(builder, weight_name);
 				if (!mapped)
 					return -1;
 				for (size_t part = 0; part < 2; ++part) {
@@ -565,12 +580,16 @@ static int build_outputs(struct builder *builder)
 			}
 			continue;
 		}
+		if (builder->draft_model && (strstr(name, ".self_attn.attn.") ||
+		    strstr(name, "._context_kv_projs.") || !strcmp(name, "model.mask_embedding")))
+			continue;
 		if (derived_record(name))
 			continue;
-		if (has_suffix(name, ".input_scale") && !strstr(name, ".mlp.down_proj."))
+		if (has_suffix(name, ".input_scale") &&
+		    (builder->draft_model || !strstr(name, ".mlp.down_proj.")))
 			continue;
 		{
-			char *mapped = source_name(name);
+			char *mapped = source_name(builder, name);
 			const char *suffix = strrchr(name, '.');
 			const struct runtime_record *weight = NULL;
 			uint64_t row = 1;
@@ -814,10 +833,13 @@ int dumpit_gpu_safetensors_extract(const char *manifest_path, const char *output
 		goto out;
 	}
 	builder.manifest = &manifest;
+	builder.draft_model = manifest.model_class &&
+		!strcmp(manifest.model_class, "DFlash2Qwen3ForCausalLM");
 	{
 		char records[32];
 		dumpit_format_count(manifest.count, records, sizeof(records));
-		dumpit_progress_row("Runtime manifest", "OK", "%s tensor records loaded", records);
+		dumpit_progress_row("Runtime manifest", "OK", "%s tensor records loaded | %s",
+			records, manifest.model_class ? manifest.model_class : "unknown model");
 	}
 	dumpit_progress_row("Source reconstruction", "RUN", "Mapping names, fusions, and inverse layouts");
 	if (build_outputs(&builder) || !builder.count) {
