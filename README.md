@@ -8,6 +8,9 @@ UVM's privileged channels to copy physical vidmem into a small DMA bounce
 buffer. The C userspace tool streams raw VRAM or a Zstandard-compressed tar
 archive without buffering the full image.
 
+Read the technical deep dive: [Reconstructing model checkpoints from RAM and
+VRAM](https://www.msuiche.com/posts/dumpit-gpu-model-extraction/).
+
 **Activation-Space Programming (ASP)**, including GLP steering, changes
 execution through runtime activations rather than persistent checkpoint
 weights. **Activation-Space Forensics (ASF)** investigates that execution by
