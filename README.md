@@ -436,6 +436,18 @@ The reverse-engineered structures, PTE fields, locking rules, and validation
 experiments are documented in `docs/uvm-va-to-physical.md`. Host-RAM tensor and
 CPython graph recovery is documented in `docs/hostram-metadata-recovery.md`.
 
+### SM120 NVFP4-KV batch-invariant inference
+
+`integrations/vllm/` contains a scoped vLLM/FlashInfer patch and derived-image
+build for deterministic production inference on RTX 5090. It preserves NVFP4
+KV, DFlash, and the full 1,048,576-token context while enabling
+`VLLM_BATCH_INVARIANT=1`. The original and VRAM-reconstructed target plus draft
+matched exactly on the recorded text workload, including token logprobs.
+Repeated batches, concurrent-versus-single requests, and tested multimodal
+requests were exact under invariant mode. See
+`docs/nvfp4-batch-invariant.md` for scope, raw evidence, and the
+measured 2.57x concurrent-request latency cost.
+
 ### Verified base-model coverage
 
 The mapping and verification exercise covered 2,465 resident tensors and

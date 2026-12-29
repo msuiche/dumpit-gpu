@@ -1,0 +1,63 @@
+--- a/vllm/v1/attention/backends/flashinfer.py
++++ b/vllm/v1/attention/backends/flashinfer.py
+@@ -793,6 +793,21 @@
+         return "FLASHINFER"
+ 
+     @classmethod
++    def supports_batch_invariance(cls) -> bool:
++        # SM120 NVFP4 uses FA2, whose fixed split-KV controls are already
++        # applied by FlashInferMetadataBuilder in batch-invariant mode. Other
++        # cache formats retain the existing backend-selection behavior.
++        vllm_config = get_current_vllm_config_or_none()
++        if vllm_config is None or vllm_config.model_config is None:
++            return False
++        return (
++            current_platform.is_device_capability_family(120)
++            and vllm_config.cache_config.cache_dtype.startswith("nvfp4")
++            and not vllm_config.model_config.is_mm_prefix_lm
++            and vllm_config.parallel_config.decode_context_parallel_size == 1
++        )
++
++    @classmethod
+     def supports_non_causal(cls) -> bool:
+         return True
+ 
+@@ -1317,6 +1332,11 @@
+         if self.use_trtllm_dcp_prefill:
+             logger.info_once("Using the trtllm-gen context kernel for DCP prefill.")
+         self.has_sinks = self.global_hyperparameters.has_sinks
++        if envs.VLLM_BATCH_INVARIANT and self.has_sinks:
++            raise NotImplementedError(
++                "FlashInfer SM120 NVFP4 batch invariance does not support "
++                "attention sinks."
++            )
+         if self.has_sinks and (self.nvfp4_fa2 or not FlashInferBackend.supports_sink()):
+             raise NotImplementedError(
+                 "FlashInfer backend currently does not support attention "
+@@ -1566,7 +1586,10 @@
+     def _get_workspace_buffer(self):
+         if self._workspace_buffer is None:
+             buffer_size = envs.VLLM_FLASHINFER_WORKSPACE_BUFFER_SIZE
+-            if envs.VLLM_BATCH_INVARIANT:
++            if envs.VLLM_BATCH_INVARIANT and not (
++                self.nvfp4_fa2
++                and current_platform.is_device_capability_family(120)
++            ):
+                 buffer_size = FLASHINFER_WORKSPACE_BUFFER_SIZE_BATCH_INVARIANT
+             else:
+                 # FlashInfer prefill temp buffers (batch_prefill_tmp_v, ...)
+@@ -2241,7 +2264,13 @@
+                     kv_lens_prefill_cpu = kv_lens_prefill_cpu.pin_memory()
+                 sm120_plan = None
+                 sm120_runner = None
+-                q_passes = _sm120_nvfp4_q_passes()
++                # The separate SM120 prefill planner chooses its reduction
++                # schedule from the batch. The regular FA2 wrapper honors the
++                # fixed split-KV controls used by batch-invariant mode.
++                q_passes = (
++                    0 if envs.VLLM_BATCH_INVARIANT
++                    else _sm120_nvfp4_q_passes()
++                )
+                 if (
+                     q_passes > 0
+                     and not self.use_dcp
