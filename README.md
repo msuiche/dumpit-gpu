@@ -487,6 +487,10 @@ On GPUs that require UVM flat vidmem mappings, readable VRAM ends at
 `max_allocatable_address + 1`. The tool reports both total and CE-readable
 sizes before acquisition.
 
+## Acknowledgement
+
+gimpy (el8 brain), Christopher Bowen, Golden Richard III, Andrew Case, and James Ghawaly.
+
 ## License
 
 MIT. See [LICENSE](LICENSE). The kernel module retains its dual MIT/GPL-2.0-only
