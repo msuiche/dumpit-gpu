@@ -1,28 +1,42 @@
 # SafeTensors extraction from acquired VRAM
 
-`dumpit-gpu --extract` reconstructs a source-layout SafeTensors file from the
-`runtime.jsonl` manifest and numbered payload files produced by
-`dumpit-gpu --hostram`. Extraction is offline: it does not open the engine,
-GPU, NVIDIA driver, or DumpIt kernel module, and it has no Python dependency.
+`dumpit-gpu --hostram` is the complete acquisition command: it discovers the
+engine, recovers host-RAM tensor metadata, acquires physical VRAM payloads,
+verifies the captured tensors, and automatically reconstructs
+`OUTPUT_DIRECTORY/model.safetensors`. A successful invocation reports both
+`VERIFY OK` and `EXTRACT OK`; no second command is required.
 
 ```sh
 sudo ./dumpit-gpu --hostram /var/lib/dumpit-gpu/runtime
-./dumpit-gpu --extract /var/lib/dumpit-gpu/runtime/runtime.jsonl \
-  --output /var/lib/dumpit-gpu/model.safetensors
+# Creates /var/lib/dumpit-gpu/runtime/runtime.jsonl and
+# /var/lib/dumpit-gpu/runtime/model.safetensors automatically.
 ```
 
-The output path must not already exist. A failed extraction removes its partial
-file. The result is one standard SafeTensors file with a `format: pt` metadata
-entry, source tensor names, dtypes, shapes, and contiguous data offsets.
+The result is one standard SafeTensors file with a `format: pt` metadata entry,
+source tensor names, dtypes, shapes, and contiguous data offsets.
+
+## Optional offline re-extraction
+
+`dumpit-gpu --extract` reconstructs another source-layout SafeTensors file from
+an existing `runtime.jsonl` manifest and its numbered payload files. It does not
+repeat acquisition or open the engine, GPU, NVIDIA driver, or DumpIt kernel
+module, and it has no Python dependency. Use a new output path because the
+output must not already exist:
+
+```sh
+./dumpit-gpu --extract /var/lib/dumpit-gpu/runtime/runtime.jsonl \
+  --output /var/lib/dumpit-gpu/model-offline.safetensors
+```
+
+A failed extraction removes its partial file.
 
 For exact original shard recovery, start the same binary before the engine
 restart:
 
 ```sh
 sudo dumpit-gpu --hostram --capture-load /var/lib/dumpit-gpu/exact-runtime
-# Restart vLLM while the watcher is active.
-dumpit-gpu --extract /var/lib/dumpit-gpu/exact-runtime/runtime.jsonl \
-  --output /var/lib/dumpit-gpu/model.safetensors
+# Restart vLLM while the watcher is active. The same invocation then writes
+# exact-runtime/model.safetensors and exact-runtime/original-shards/.
 ```
 
 The load watcher captures original SafeTensors headers and pre-transform scales

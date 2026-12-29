@@ -114,18 +114,21 @@ static void usage(const char *program)
 		"  -0, --to-stdout         Write archive or raw stream to stdout\n"
 		"  -f, --file PATH         Alias for positional OUTPUT\n"
 		"\n"
-		"Standalone live-model acquisition and verification:\n"
-		"      --hostram         Discover vLLM, recover tensor metadata, acquire\n"
-		"                        exact physical payloads, and verify them\n"
+		"One-command live-model acquisition, verification, and extraction:\n"
+		"      --hostram         Discover vLLM, recover tensor metadata, acquire exact\n"
+		"                        physical payloads, verify them, and automatically write\n"
+		"                        OUTPUT/model.safetensors beside OUTPUT/runtime.jsonl\n"
 		"      --capture-load    With --hostram, watch the next engine start and capture\n"
-		"                        original SafeTensors headers/scales from mapped RAM\n"
+		"                        original SafeTensors headers/scales from mapped RAM;\n"
+		"                        extraction also writes OUTPUT/original-shards/\n"
 		"      --pid PID         EngineCore override for multi-engine hosts\n"
 		"      --model-index N   Zero-based model root by tensor count\n"
 		"                        (0: target/largest, 1: draft/second)\n"
 		"\n"
-		"Offline extraction:\n"
+		"Optional offline re-extraction:\n"
 		"      --extract PATH      Reconstruct source-layout SafeTensors from a\n"
-		"                          host-RAM runtime manifest and VRAM payloads\n"
+		"                          host-RAM runtime manifest and VRAM payloads without\n"
+		"                          repeating acquisition; not needed after --hostram\n"
 		"      --output PATH       Output SafeTensors file (alias for --file)\n"
 		"\n"
 		"Integrity and inspection:\n"
@@ -638,7 +641,8 @@ int main(int argc, char **argv)
 	dumpit_engines_detect(&engines);
 	dumpit_engines_print(&engines);
 	if (options.hostram) {
-		char manifest_path[PATH_MAX], capture_temp[PATH_MAX], capture_final[PATH_MAX];
+		char manifest_path[PATH_MAX], model_path[PATH_MAX];
+		char capture_temp[PATH_MAX], capture_final[PATH_MAX];
 		pid_t engine_pid;
 
 		if (!options.output_path) {
@@ -687,6 +691,14 @@ int main(int argc, char **argv)
 		}
 		ret = dumpit_gpu_verify(device, &select, manifest_path, NULL, 0, 0,
 					false, options.read_size, 0, false, NULL, true);
+		if (ret)
+			goto out;
+		if (snprintf(model_path, sizeof(model_path), "%s/model.safetensors",
+			     options.output_path) >= (int)sizeof(model_path)) {
+			fprintf(stderr, "SafeTensors output path is too long\n");
+			goto out;
+		}
+		ret = dumpit_gpu_safetensors_extract(manifest_path, model_path);
 		goto out;
 	}
 	if (options.verify_path || options.diff_path) {

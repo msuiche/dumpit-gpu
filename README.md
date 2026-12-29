@@ -20,9 +20,13 @@ separate evidence questions.
 
 ![dumpit-gpu acquisition and integrity workflow](docs/dumpit-gpu-flow.svg)
 
-The three primary workflows are:
+The four primary workflows are:
 
 ```sh
+# One-command live-model acquisition, self-integrity verification, and
+# SafeTensors extraction. Writes runtime.jsonl and model.safetensors together.
+sudo ./dumpit-gpu --hostram /var/lib/dumpit-gpu/runtime
+
 # Full CE-readable VRAM, host/GPU records, and parsed engine metadata.
 sudo ./dumpit-gpu capture.tar.zst
 
@@ -117,6 +121,11 @@ dumpit-gpu [OPTIONS] [OUTPUT]
 -b, --block-size BYTES  Userspace read size, 4 KiB aligned; default 16 MiB
 -l, --level N           Zstandard compression level 1-19; default 3
     --scan              Scan for valid GGUF headers and model metadata
+    --hostram           Acquire, verify, and extract a live model in one command
+    --capture-load      Capture load evidence; also reconstruct original-shards/
+    --model-index N     Select a model root by descending tensor count
+    --extract PATH      Optional offline re-extraction from runtime.jsonl
+    --output PATH       Output SafeTensors file for --extract
     --verify PATH       Self-integrity against the runtime's own model
     --diff BASE.gguf    Base-reference provenance diff
     --target PATH       Target Q8_0 GGUF for --diff; used for mapping only
@@ -370,8 +379,8 @@ swizzled, repacked, or requantized its disk representation. The standalone
 `dumpit-gpu --hostram` recovers the missing address and layout evidence from
 host process memory without instrumenting the engine or requiring Python at
 runtime. One command discovers the running vLLM `EngineCore`, acquires the
-complete physical payloads, writes the runtime manifest, and verifies every
-captured tensor:
+complete physical payloads, writes the runtime manifest, verifies every captured
+tensor, and extracts `model.safetensors` automatically:
 
 ```sh
 sudo ./dumpit-gpu --hostram /var/lib/dumpit-gpu/stock-runtime
@@ -394,41 +403,44 @@ For target-plus-draft configurations, `--model-index N` selects a model root
 by descending tensor count: index 0 is the target and index 1 is the draft in
 the validated DFlash configuration. Acquire each root into its own directory.
 It then translates every GPU VA through UVM and writes `runtime.jsonl` plus
-complete physical-payload files. Each tensor record also preserves every UVM
-physical extent. The CPython 3.14 and measured PyTorch layouts are
+complete physical-payload files. After `VERIFY OK`, the same invocation writes
+`model.safetensors` in the output directory and reports `EXTRACT OK`; no second
+command is required. Each tensor record also preserves every UVM physical
+extent. The CPython 3.14 and measured PyTorch layouts are
 version-locked; other Python ABIs are rejected.
 
-### SafeTensors extraction from acquired VRAM
+### Automatic SafeTensors extraction and optional offline re-extraction
 
-The same binary reconstructs a source-layout SafeTensors file offline from the
-manifest and VRAM payloads:
+`--hostram` automatically reconstructs
+`OUTPUT_DIRECTORY/model.safetensors` after acquisition and self-integrity
+verification. For an additional offline copy without repeating acquisition, use
+the same binary with a new output path:
 
 ```sh
 ./dumpit-gpu --extract /var/lib/dumpit-gpu/stock-runtime/runtime.jsonl \
-  --output /var/lib/dumpit-gpu/model.safetensors
+  --output /var/lib/dumpit-gpu/model-offline.safetensors
 ```
 
-Extraction restores source tensor names, splits fused projections, and reverses
-validated Humming W4A16, Humming scale/bias, and CUTLASS block-scale layouts. It
-requires no engine, GPU, PID, Python, or kernel module. Without load-time
-evidence, the output preserves the live runtime weights; backend-derived
-reciprocal scales can differ from the original checkpoint by one ULP and are not
-replaced with guessed values.
+This optional `--extract` mode requires no engine, GPU, PID, Python, or kernel
+module. Extraction restores source tensor names, splits fused projections, and
+reverses validated Humming W4A16, Humming scale/bias, and CUTLASS block-scale
+layouts. Without load-time evidence, the output preserves the live runtime weights;
+backend-derived reciprocal scales can differ from the original checkpoint by
+one ULP and are not replaced with guessed values.
 
 For exact original checkpoint reconstruction, start the acquisition immediately
 before restarting the engine:
 
 ```sh
 sudo ./dumpit-gpu --hostram --capture-load /var/lib/dumpit-gpu/exact-runtime
-# Restart vLLM while this command is watching, then wait for verification.
-./dumpit-gpu --extract /var/lib/dumpit-gpu/exact-runtime/runtime.jsonl \
-  --output /var/lib/dumpit-gpu/model.safetensors
+# Restart vLLM while this command is watching, then wait for VERIFY OK and EXTRACT OK.
 ```
 
 `--capture-load` watches the next `EngineCore` and captures original SafeTensors
-headers and pre-transform scales through file-backed process RAM. Extraction
-then writes `original-shards/` beside the consolidated output, preserving the
-captured raw headers, original shard names, offsets, and scale bytes while using
+headers and pre-transform scales through file-backed process RAM. The same
+invocation then writes `original-shards/` beside the consolidated output,
+preserving the captured raw headers, original shard names, offsets, and scale
+bytes while using
 VRAM-derived tensor payloads. The validated target and DFlash draft each
 require their own acquisition/model index and load window. All six reconstructed
 files matched their original checkpoint shards byte-for-byte. See
