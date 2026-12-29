@@ -363,24 +363,33 @@ itself.
 ### Exact metadata-guided AutoMap for transformed weights
 
 Payload-signature AutoMap cannot locate a tensor after an engine has fused,
-swizzled, repacked, or requantized its disk representation. Runtime metadata
-provides the missing address evidence instead of a scanning workaround. The
-optional vLLM connector `tools/connectors/vllm_sitecustomize.py` records each
-parameter's name, post-layout dtype/shape, exact transformed payload, GPU VA,
-storage VA/size, GPU UUID, and process-start identity.
-
-Enable it only in an authorized engine environment by placing the connector as
-`sitecustomize.py` on `PYTHONPATH` and setting
-`DUMPIT_GPU_VLLM_METADATA` to the output directory. The connector runs after
-normal model loading and writes `runtime.jsonl` plus exact parameter payloads.
-Keep those files together.
+swizzled, repacked, or requantized its disk representation. The standalone
+`dumpit-gpu-hostram` tool recovers the missing address and layout evidence from
+host process memory without instrumenting the engine or requiring Python at
+runtime:
 
 ```sh
-sudo ./dumpit-gpu --verify /var/lib/dumpit-gpu/vllm/runtime.jsonl
-sudo ./dumpit-gpu --diff /var/lib/dumpit-gpu/stock-runtime.jsonl \
-  --target /var/lib/dumpit-gpu/target-runtime.jsonl \
+sudo ./dumpit-gpu-hostram 1078144 /var/lib/dumpit-gpu/stock-runtime \
+  GPU-50898f5c-a7b0-04b8-2e56-b71458c74cc6
+sudo ./dumpit-gpu --verify /var/lib/dumpit-gpu/stock-runtime/runtime.jsonl
+sudo ./dumpit-gpu --diff /var/lib/dumpit-gpu/stock-runtime/runtime.jsonl \
+  --target /var/lib/dumpit-gpu/target-runtime/runtime.jsonl \
   --report transformed-provenance.json
 ```
+
+The output directory must not already exist. The tool scans PyTorch
+`TensorImpl`/`StorageImpl` objects, recovers dtype, dimensions, strides, storage
+offset, and GPU VA, then reconstructs parameter names through CPython's
+`_parameters` and `_modules` object graph. It handles combined, split, and
+inline dictionaries and managed-dictionary pre-headers, preserves first
+registration order for aliases, and selects the primary model's module root.
+It then translates every GPU VA through UVM and writes `runtime.jsonl` plus
+complete physical-payload files. The CPython 3.14 and measured PyTorch layouts
+are version-locked; other Python ABIs are rejected.
+
+The optional connector `tools/connectors/vllm_sitecustomize.py` is ground truth
+for validation only. It is not required by acquisition, verification, or diff.
+Keep each `runtime.jsonl` beside its numbered payload files.
 
 For each tensor, the kernel resolves the target process's UVM file, external VA
 range, external map, and exact page-table range. It reads the Blackwell VER3
@@ -399,7 +408,8 @@ records are reported rather than scanned for substitutes. The exact NVIDIA UVM
 host PIDs using `NSpid` plus process start time.
 
 The reverse-engineered structures, PTE fields, locking rules, and validation
-experiments are documented in `docs/uvm-va-to-physical.md`.
+experiments are documented in `docs/uvm-va-to-physical.md`. Host-RAM tensor and
+CPython graph recovery is documented in `docs/hostram-metadata-recovery.md`.
 
 ### Verified base-model coverage
 

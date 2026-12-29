@@ -1,6 +1,7 @@
 .DS_Store
 reports/
 dumpit-gpu
+dumpit-gpu-hostram
 *.ko
 *.o
 *.mod
