@@ -22,6 +22,7 @@
 #include "forensics.h"
 #include "format.h"
 #include "q8.h"
+#include "runtime_map.h"
 
 #define VRAM_PAGE_SIZE 4096ULL
 #define GGUF_HEADER_LIMIT (16ULL * 1024 * 1024)
@@ -1616,6 +1617,17 @@ int dumpit_gpu_diff(int device, const struct dumpit_gpu_select *selection,
 	int target_fd = -1, reference_fd = -1, ret = 1;
 	bool report_complete = false;
 
+	if (dumpit_gpu_is_runtime_metadata(target_path) ||
+	    dumpit_gpu_is_runtime_metadata(reference_path)) {
+		if (!dumpit_gpu_is_runtime_metadata(target_path) ||
+		    !dumpit_gpu_is_runtime_metadata(reference_path) || !auto_map ||
+		    map_path || map_out_path || have_vram_offset) {
+			fprintf(stderr, "Runtime metadata diff requires two runtime.jsonl files and automatic mapping\n");
+			return 1;
+		}
+		return dumpit_gpu_runtime_diff(device, selection, target_path,
+			reference_path, report_path, verbose, read_size);
+	}
 	if ((!map_path && !auto_map && !have_vram_offset) || !read_size ||
 	    read_size > SIZE_MAX / 2) {
 		fprintf(stderr, "Invalid base-reference diff arguments\n");
@@ -1877,6 +1889,14 @@ int dumpit_gpu_verify(int device, const struct dumpit_gpu_select *selection,
 	size_t extent_count;
 	int fd = -1, ret = 1;
 
+	if (dumpit_gpu_is_runtime_metadata(path)) {
+		if (!auto_map || map_path || map_out_path || have_file_offset ||
+		    vram_offset || have_size) {
+			fprintf(stderr, "Runtime metadata verification requires runtime.jsonl and automatic mapping\n");
+			return 1;
+		}
+		return dumpit_gpu_runtime_verify(device, selection, path, read_size);
+	}
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) {
 		fprintf(stderr, "Open model %s: %s\n", path, strerror(errno));

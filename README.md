@@ -360,6 +360,47 @@ reference mappings. A mismatch can indicate modification, a wrong extent map,
 a transformed layout, or a concurrent write; it is not proof of tampering by
 itself.
 
+### Exact metadata-guided AutoMap for transformed weights
+
+Payload-signature AutoMap cannot locate a tensor after an engine has fused,
+swizzled, repacked, or requantized its disk representation. Runtime metadata
+provides the missing address evidence instead of a scanning workaround. The
+optional vLLM connector `tools/connectors/vllm_sitecustomize.py` records each
+parameter's name, post-layout dtype/shape, exact transformed payload, GPU VA,
+storage VA/size, GPU UUID, and process-start identity.
+
+Enable it only in an authorized engine environment by placing the connector as
+`sitecustomize.py` on `PYTHONPATH` and setting
+`DUMPIT_GPU_VLLM_METADATA` to the output directory. The connector runs after
+normal model loading and writes `runtime.jsonl` plus exact parameter payloads.
+Keep those files together.
+
+```sh
+sudo ./dumpit-gpu --verify /var/lib/dumpit-gpu/vllm/runtime.jsonl
+sudo ./dumpit-gpu --diff /var/lib/dumpit-gpu/stock-runtime.jsonl \
+  --target /var/lib/dumpit-gpu/target-runtime.jsonl \
+  --report transformed-provenance.json
+```
+
+For each tensor, the kernel resolves the target process's UVM file, external VA
+range, external map, and exact page-table range. It reads the Blackwell VER3
+PTE and returns every physical extent. The CLI then compares the complete
+expected payload through the copy engine. **No payload signatures or guesses
+about physical contiguity are used.** A stock runtime metadata capture can serve
+as the normalized base reference for Humming, Marlin, CUTLASS, fused, and other
+backend-transformed tensors. JSON reports include per-layer totals and all
+physical extents, not just the first address.
+
+The current translator targets UVM external device allocations on Blackwell,
+including `cudaMalloc`/PyTorch allocations and CUDA VMM mappings with separate
+physical chunks. Unsupported, nonresident, system, peer, stale, and unmapped
+records are reported rather than scanned for substitutes. The exact NVIDIA UVM
+`srcversion` check remains mandatory. Container namespace PIDs are resolved to
+host PIDs using `NSpid` plus process start time.
+
+The reverse-engineered structures, PTE fields, locking rules, and validation
+experiments are documented in `docs/uvm-va-to-physical.md`.
+
 ### Verified base-model coverage
 
 The mapping and verification exercise covered 2,465 resident tensors and
