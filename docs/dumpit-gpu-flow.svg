@@ -1,81 +1,164 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 700" role="img" aria-labelledby="title desc">
-  <title id="title">dumpit-gpu acquisition and integrity workflow</title>
-  <desc id="desc">Physical NVIDIA VRAM flows through the UVM copy engine into full acquisition, self-integrity verification, and base-reference provenance. Activation-space forensics is a separate evidence domain.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="670" viewBox="0 0 1000 670" role="img" aria-labelledby="title desc">
+  <title id="title">DumpIt GPU: acquisition, integrity and provenance</title>
+  <desc id="desc">NVIDIA physical VRAM is read through the UVM copy engine. DumpIt can archive the image, compare mapped weights with the loaded model's own artifact, or compare them with a base reference. Activation-space evidence is separate from weight integrity.</desc>
+  <style>
+    text { font-family: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; font-size: 17px; fill: #304543; }
+    .heading { font-size: 23px; font-weight: bold; fill: #102623; letter-spacing: -0.5px; }
+    .label { font-size: 15px; font-weight: bold; fill: #00643d; letter-spacing: 1.4px; }
+    .cmd { font-size: 17px; fill: #d2ff36; font-weight: bold; }
+    .panel { fill: #f3f8f5; stroke: #acc5ba; stroke-width: 2; }
+    .rule { stroke: #b3cabe; stroke-width: 2; }
+    .pixels { shape-rendering: crispEdges; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #c3d6d2; }
+      .heading { fill: #f1fff7; }
+      .label { fill: #a7f57f; }
+      .panel { fill: #122124; stroke: #38524d; }
+      .rule { stroke: #38524d; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .packet { animation: send 1.4s linear 3; }
+      @keyframes send { to { stroke-dashoffset: -64; } }
+    }
+  </style>
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/>
-    </marker>
-    <style>
-      :root { color: #1f2328; }
-      @media (prefers-color-scheme: dark) { :root { color: #e6edf3; } }
-      text { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; fill: currentColor; }
-      .title { font-size: 25px; font-weight: 700; }
-      .head { font-size: 17px; font-weight: 700; }
-      .body { font-size: 14px; }
-      .small { font-size: 12px; fill: currentColor; opacity: 0.72; }
-      .box { fill: none; stroke: currentColor; stroke-width: 1.5; rx: 10; }
-      .source { fill: none; stroke: currentColor; stroke-width: 2.5; rx: 10; }
-      .flow { fill: none; stroke: currentColor; stroke-width: 1.6; marker-end: url(#arrow); }
-      .separator { stroke: currentColor; stroke-width: 1; opacity: 0.5; }
-      .scope { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-dasharray: 7 5; rx: 10; }
-      .accent { stroke: var(--accent, #4f8a10); }
-      .c1 { stroke: var(--c1, #007f8b); }
-      .c2 { stroke: var(--c2, #8250df); }
-      .c3 { stroke: var(--c3, #9a6700); }
-      .warning { stroke: var(--warning, #bc4c00); }
-    </style>
+    <!-- Reusable pixel parts. No external styles, scripts, fonts or image requests. -->
+    <g id="blade">
+      <path fill="#00864b" d="M-2-6h-5v-4h-4v-9h4v-3H4v6H1v6h-3z"/>
+      <path fill="#92d600" d="M-4-10h-4v-8h3v-3h8v4h-5v4h-2z"/>
+      <path fill="#d8ff2b" d="M-5-20h7v3h-7z"/>
+    </g>
+    <g id="fan">
+      <path fill="#06131b" d="M-14-28h28v4h7v5h4v7h4v24h-4v7h-4v5h-7v4h-28v-4h-7v-5h-4v-7h-4v-24h4v-7h4v-5h7z"/>
+      <use xlink:href="#blade"/><use xlink:href="#blade" transform="rotate(45)"/>
+      <use xlink:href="#blade" transform="rotate(90)"/><use xlink:href="#blade" transform="rotate(135)"/>
+      <use xlink:href="#blade" transform="rotate(180)"/><use xlink:href="#blade" transform="rotate(225)"/>
+      <use xlink:href="#blade" transform="rotate(270)"/><use xlink:href="#blade" transform="rotate(315)"/>
+      <path fill="#d8e4e3" d="M-4-7h8v3h3v8H4v3h-8V4h-3v-8h3z"/>
+      <path fill="#849895" d="M0-4h3v3h4v5H4v3h-8V3h4z"/>
+    </g>
+    <pattern id="pins" patternUnits="userSpaceOnUse" width="8" height="14">
+      <path fill="#e9a51d" d="M0 0h6v14H0z"/><path fill="#ffec73" d="M0 0h4v9H0z"/>
+    </pattern>
+    <g id="board">
+      <path fill="#06131b" d="M0 0h18v8h145v5h7v66h-6v5h-31v11H38V84H18v14H7V7H0z"/>
+      <path fill="#b2c4c0" d="M3 3h11v91h-4V6H3zM18 13h142v4h6v58h-6v5H18z"/>
+      <path fill="#f5fff9" d="M19 13h141v4H19zM18 19h4v53h-4z"/>
+      <path fill="#3b4c51" d="M22 19h140v54H22z"/>
+      <path fill="#09171b" d="M23 66h42V34h50v32h45v7H23z"/>
+      <path fill="#00884b" d="M23 17h43v5h9v6h5v5h21v-5h5v-6h9v-5h45v5h-43v6h-6v6h-6v5H76v-5h-6v-6h-6v-6H23z"/>
+      <use xlink:href="#fan" x="55" y="46"/><use xlink:href="#fan" x="126" y="46"/>
+      <path fill="#dae7e1" d="M81 33h6v7h7v-7h6v9h-5v8h5v9h-6v-7h-7v7h-6v-9h5v-8h-5z"/>
+      <path fill="#d4ff09" d="M23 13h51v4H23zM104 13h55v4h-55zM20 75h16v4H20zM142 75h16v4h-16z"/>
+      <path fill="url(#pins)" d="M41 84h39v9H41zM88 84h40v9H88z"/>
+    </g>
+    <g id="teeth" fill="#92a8a4" stroke="#06131b" stroke-width="2">
+      <path d="M-31-55h7v15h-7zM-17-55h7v15h-7zM-3-55h7v15h-7zM11-55h7v15h-7zM25-55h7v15h-7z"/>
+    </g>
+    <g id="processor">
+      <use xlink:href="#teeth"/><use xlink:href="#teeth" transform="rotate(90)"/>
+      <use xlink:href="#teeth" transform="rotate(180)"/><use xlink:href="#teeth" transform="rotate(270)"/>
+      <path fill="#06131b" d="M-39-46h78v7h7v78h-7v7h-78v-7h-7v-78h7z"/>
+      <path fill="#00ae58" d="M-36-41h72v5h5v72h-5v5h-72v-5h-5v-72h5z"/>
+      <path fill="#005039" d="M37-36h4v72h-5v5h-72v-5h68v-5h5z"/>
+      <path fill="#baef90" d="M-36-41h72v4h-72zM-41-36h4v72h-4z"/>
+      <path fill="#0b2524" stroke="#06131b" stroke-width="4" d="M-29-29h58v58h-58z"/>
+      <path fill="#a7ff06" d="M-20-17H5v-7L22-11 5 2v-8h-25zM20 17H-5v7L-22 11-5-2v8h25z"/>
+      <path fill="#eeff98" d="M-20-17H5v4h-25zM-5 6h25v4H-5z"/>
+      <path fill="#e3fff2" d="M-37-37h5v5h-5zM32 32h5v5h-5zM32-37h5v5h-5zM-37 32h5v5h-5z"/>
+    </g>
+    <g id="archive">
+      <path fill="#06131b" d="M-67-42h49v7h9v6h70v6h6v68H-67z"/>
+      <path fill="#00b552" d="M-62-37h41v7h9v7h73v60H-62z"/>
+      <path fill="#69f17b" d="M-61-37h38v4h-38z"/>
+      <path fill="#b0bdbf" stroke="#06131b" stroke-width="4" d="M-48-25h32v8h61v40h-93z"/>
+      <path fill="#f5fff9" stroke="#06131b" stroke-width="4" d="M-42-14h87v40h-87z"/>
+      <path fill="#06131b" d="M-59-6H75V9h-4v14h-4v14h-4v12H-67V34h3V15h5z"/>
+      <path fill="#00884b" d="M-53 0H68v9h-4v14h-4v14h-4v6H-60v-9h3V15h4z"/>
+      <path fill="#22d96d" d="M-53 0H68v5H-53zM-57 15h5v19h-5z"/>
+      <path fill="#063926" d="M-60 38H56v5H-60z"/>
+      <path fill="#06131b" d="M-12-4h32v48h-32z"/>
+      <path fill="#d4ff09" d="M-8 1H5v5H-8zM4 7h12v5H4zM-8 13H5v5H-8zM4 19h12v5H4zM-8 25H5v5H-8z"/>
+      <path fill="#edf5f3" stroke="#06131b" stroke-width="3" fill-rule="evenodd" d="M-5 27h18v18H-5zM1 34v6h6v-6z"/>
+    </g>
+    <g id="link">
+      <path d="M0 0H163" stroke="#082a24" stroke-width="10"/>
+      <path d="M0 0H163" stroke="#00b552" stroke-width="4"/>
+      <path class="packet" d="M0 0H163" stroke="#ccff09" stroke-width="4" stroke-dasharray="12 52"/>
+      <path d="M152-12h7v5h6v4h6v6h-6v4h-6v5h-7z" fill="#caff17" stroke="#06131b" stroke-width="4"/>
+    </g>
+    <path id="station" d="M0 10H10V0H458V10H468V204H458V214H10V204H0Z"/>
+    <path id="socket" fill="#0a1b20" d="M0 6h6V0h39v6h6v39h-6v6H6v-6H0z"/>
+    <path id="down" fill="#00b552" stroke="#08221a" stroke-width="3" d="M-12-7h24v6H7v5H2v5h-4V4h-5v-5h-5z"/>
   </defs>
 
-  <text x="30" y="40" class="title">dumpit-gpu // evidence workflow</text>
-  <text x="30" y="65" class="small">Full physical acquisition and complete-payload weight comparison</text>
+  <!-- Acquisition bus -->
+  <path class="panel" d="M9 21H21V9H979V21H991V228H979V240H21V228H9Z"/>
+  <g class="pixels">
+    <use xlink:href="#board" x="82" y="27"/>
+    <use xlink:href="#link" x="261" y="77"/>
+    <use xlink:href="#processor" x="500" y="77"/>
+    <use xlink:href="#link" x="575" y="77"/>
+    <use xlink:href="#archive" x="834" y="77"/>
+  </g>
+  <g text-anchor="middle">
+    <text class="heading" x="167" y="160">NVIDIA VRAM</text>
+    <text x="167" y="190">Weights and KV cache</text>
+    <text x="167" y="215">Live, non-atomic reads</text>
+    <text class="heading" x="500" y="160">UVM copy engine</text>
+    <text x="500" y="190">DMA bounce buffer</text>
+    <text x="500" y="215">All CE-readable VRAM</text>
+    <text class="heading" x="833" y="160">Full acquisition</text>
+    <text x="833" y="190">.tar.zst or raw + JSON</text>
+    <text x="833" y="215">Host, GPU and engine info</text>
+  </g>
+  <g class="pixels">
+    <path d="M500 240V263M243 285V263H757V285" fill="none" stroke="#008951" stroke-width="4"/>
+    <rect x="494" y="257" width="12" height="12" fill="#caff17" stroke="#08221a" stroke-width="3"/>
+    <use xlink:href="#down" x="243" y="283"/><use xlink:href="#down" x="757" y="283"/>
+  </g>
 
-  <rect x="30" y="92" width="240" height="100" class="source accent"/>
-  <text x="50" y="122" class="head">NVIDIA physical VRAM</text>
-  <text x="50" y="149" class="body">Weights · KV cache</text>
-  <text x="50" y="174" class="small">Live, non-atomic bytes</text>
+  <!-- Comparison lanes -->
+  <g transform="translate(9 300)">
+    <use xlink:href="#station" class="panel"/>
+    <g class="pixels" transform="translate(20 17)">
+      <use xlink:href="#socket"/>
+      <path fill="#00894c" d="M6 8h39v22h-6v7h-7v5H19v-5h-7v-7H6z"/>
+      <path fill="#ccff09" d="M12 21h6v5h5v-5h5v-5h5v-5h6v10h-5v5h-5v5h-5v5h-7v-6h-5z"/>
+    </g>
+    <text x="88" y="36" class="label">SELF-INTEGRITY</text>
+    <text x="88" y="62" class="heading">Do the weights match?</text>
+    <path fill="#102324" d="M20 84H448V124H20Z"/>
+    <text x="32" y="110" class="cmd">--verify MODEL.gguf</text>
+    <text x="20" y="151">Reference: the model's own artifact.</text>
+    <text x="20" y="176">Compare every mapped payload byte.</text>
+    <text x="20" y="201">Report mismatches and unmapped tensors.</text>
+  </g>
+  <g transform="translate(523 300)">
+    <use xlink:href="#station" class="panel"/>
+    <g class="pixels" transform="translate(20 17)">
+      <use xlink:href="#socket"/>
+      <path fill="#00b552" d="M10 10h9v31h-9zM22 10h8v31h-8zM33 10h8v31h-8z"/>
+      <path fill="#ccff09" d="M10 11h9v8h-9zM22 23h8v8h-8zM33 15h8v8h-8z"/>
+    </g>
+    <text x="88" y="36" class="label">BASE PROVENANCE</text>
+    <text x="88" y="62" class="heading">Which layers differ?</text>
+    <path fill="#102324" d="M20 84H448V124H20Z"/>
+    <text x="32" y="110" class="cmd">--diff BASE.gguf --target TARGET.gguf</text>
+    <text x="20" y="151">Base: expected values. Target: layout.</text>
+    <text x="20" y="176">Normalize and compare whole tensors.</text>
+    <text x="20" y="201">Report changed layers in JSON.</text>
+  </g>
 
-  <rect x="380" y="92" width="240" height="100" class="source accent"/>
-  <text x="400" y="122" class="head">Kernel + userspace</text>
-  <text x="400" y="149" class="body">UVM CE → DMA bounce</text>
-  <text x="400" y="174" class="small">Full CE-readable VRAM</text>
-
-  <rect x="730" y="92" width="240" height="100" class="box c1"/>
-  <text x="750" y="122" class="head">Full acquisition</text>
-  <text x="750" y="149" class="body">.tar.zst or raw + JSON</text>
-  <text x="750" y="174" class="small">Host · GPU · engine metadata</text>
-
-  <path d="M270 142 H380" class="flow"/>
-  <path d="M620 142 H730" class="flow"/>
-  <path d="M500 192 V232" class="flow"/>
-  <path d="M500 232 V382" class="flow"/>
-
-  <rect x="30" y="232" width="290" height="100" class="box"/>
-  <text x="50" y="262" class="head">Runtime's own GGUF</text>
-  <text x="50" y="289" class="body">Self-integrity reference</text>
-  <text x="50" y="314" class="small">Was the loaded artifact changed?</text>
-
-  <rect x="380" y="232" width="590" height="100" class="box c2"/>
-  <text x="400" y="262" class="head">--verify MODEL.gguf</text>
-  <text x="400" y="289" class="body">Automatic tensor mapping → complete byte comparison</text>
-  <text x="400" y="314" class="small">VERIFY OK / MISMATCH · mapped weight payloads only</text>
-  <path d="M320 282 H380" class="flow"/>
-
-  <rect x="30" y="382" width="290" height="112" class="box"/>
-  <text x="50" y="412" class="head">Base + target GGUF</text>
-  <text x="50" y="439" class="body">Base: expected reference values</text>
-  <text x="50" y="464" class="body">Target: tensor names and offsets</text>
-  <text x="50" y="486" class="small">Target payload is not the reference</text>
-
-  <rect x="380" y="382" width="590" height="112" class="box c3"/>
-  <text x="400" y="412" class="head">--diff BASE.gguf --target TARGET.gguf</text>
-  <text x="400" y="439" class="body">Normalize representation → compare complete payloads</text>
-  <text x="400" y="464" class="body">Changed tensors and layers → JSON report</text>
-  <text x="400" y="486" class="small">Derivative provenance, not automatic corruption</text>
-  <path d="M320 438 H380" class="flow"/>
-
-  <line x1="30" y1="535" x2="970" y2="535" class="separator"/>
-  <rect x="30" y="562" width="940" height="108" class="scope warning"/>
-  <text x="50" y="592" class="head">Activation-Space Forensics (ASF) — separate evidence</text>
-  <text x="50" y="620" class="body">Steering artifact presence ≠ steering execution ≠ weight integrity</text>
-  <text x="50" y="648" class="small">VERIFY OK does not establish that no activation steering occurred.</text>
+  <!-- Execution evidence is deliberately not connected to either verdict. -->
+  <path class="rule" stroke-dasharray="6 6" d="M10 539H990"/>
+  <path class="panel" d="M9 572H21V560H979V572H991V649H979V661H21V649H9Z"/>
+  <g transform="translate(28 578)" class="pixels">
+    <path fill="#06131b" d="M0 6h6V0h98v6h6v53h-6v6H6v-6H0Z"/>
+    <path stroke="#215746" fill="none" d="M6 17h98M6 32h98M6 47h98M24 5v55M54 5v55M84 5v55"/>
+    <path fill="none" stroke="#ccff09" stroke-width="4" d="M6 33h16V21h9v23h9V10h9v43h9V28h9v10h10v-5h27"/>
+  </g>
+  <text x="159" y="588" class="label">SEPARATE EVIDENCE</text>
+  <text x="159" y="617" class="heading">Activation-Space Forensics (ASF)</text>
+  <text x="159" y="644">Neither a steering artifact nor matching weights prove that steering ran.</text>
 </svg>
