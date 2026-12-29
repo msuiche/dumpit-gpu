@@ -594,7 +594,8 @@ static void json_string(FILE *stream, const char *value)
 
 static int acquire_parameters(struct parameter *parameters, size_t count,
 			      const char *directory, const char *uuid,
-			      pid_t pid, const char *model_class)
+			      pid_t pid, const char *model_class,
+			      bool have_load_evidence)
 {
 	struct gpu_metadata gpu;
 	struct dumpit_gpu_select selection = {0};
@@ -662,8 +663,12 @@ static int acquire_parameters(struct parameter *parameters, size_t count,
 		",\"objects\":[\"TensorImpl\",\"StorageImpl\",\"PyObject\"]},"
 		"\"tensor_payloads\":{\"origin\":\"gpu_vram\",\"access\":\"dumpit_gpu\""
 		",\"translation\":\"NVIDIA UVM PTE\",\"extent_field\":\"physical_extents\"},"
-		"\"safetensors_container\":{\"origin\":\"regenerated\""
-		",\"original_header\":\"not_acquired\"}}}\n", manifest);
+		"\"safetensors_container\":{\"origin\":\"regenerated\"", manifest);
+	if (have_load_evidence)
+		fputs(",\"original_header\":\"acquired_file_backed_ram\""
+			",\"evidence_directory\":\"load-evidence\"}}}\n", manifest);
+	else
+		fputs(",\"original_header\":\"not_acquired\"}}}\n", manifest);
 	for (size_t i = 0; i < count; ++i) {
 		struct parameter *parameter = &parameters[i];
 		const struct hostram_tensor *tensor = &parameter->tensor;
@@ -820,7 +825,8 @@ static int compare_roots(const void *left, const void *right)
 }
 
 int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
-			       const char *gpu_uuid, size_t model_index)
+			       const char *gpu_uuid, size_t model_index,
+			       bool have_load_evidence)
 {
 	struct process p; struct dict_index index = {0}; struct module_list modules = {0};
 	struct link_list candidates = {0};
@@ -1060,5 +1066,5 @@ int dumpit_gpu_hostram_acquire(pid_t pid, const char *output_directory,
 		}
 	}
 	return acquire_parameters(parameters, count, output_directory, gpu_uuid,
-				  p.pid, model_class);
+				  p.pid, model_class, have_load_evidence);
 }

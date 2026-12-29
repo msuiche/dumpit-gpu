@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -17,6 +18,7 @@
 #include <unistd.h>
 
 #include "format.h"
+#include "load_capture.h"
 #include "progress.h"
 #include "runtime_map.h"
 #include "safetensors.h"
@@ -818,6 +820,29 @@ error:
 	return -1;
 }
 
+static int reconstruct_load_evidence(const char *manifest_path, const char *output_path)
+{
+	char capture[PATH_MAX], parent[PATH_MAX], shards[PATH_MAX];
+	struct stat st;
+	const char *slash;
+	if (strlen(manifest_path) >= sizeof(capture) || strlen(output_path) >= sizeof(parent))
+		return -1;
+	strcpy(capture, manifest_path);
+	slash = strrchr(capture, '/');
+	if (slash) *(char *)slash = '\0';
+	else strcpy(capture, ".");
+	if (strlen(capture) + strlen("/load-evidence") >= sizeof(capture)) return -1;
+	strcat(capture, "/load-evidence");
+	if (stat(capture, &st) || !S_ISDIR(st.st_mode)) return 0;
+	strcpy(parent, output_path);
+	slash = strrchr(parent, '/');
+	if (slash) *(char *)slash = '\0';
+	else strcpy(parent, ".");
+	if (snprintf(shards, sizeof(shards), "%s/original-shards", parent) >=
+	    (int)sizeof(shards)) return -1;
+	return dumpit_gpu_reconstruct_original_shards(output_path, capture, shards);
+}
+
 int dumpit_gpu_safetensors_extract(const char *manifest_path, const char *output_path)
 {
 	struct runtime_manifest manifest = {0};
@@ -923,6 +948,10 @@ int dumpit_gpu_safetensors_extract(const char *manifest_path, const char *output
 			output_path, dumpit_progress_now() - started);
 	}
 	fprintf(stderr, "EXTRACT OK: %s\n", output_path);
+	if (reconstruct_load_evidence(manifest_path, output_path)) {
+		fprintf(stderr, "Original shard reconstruction failed\n");
+		goto out;
+	}
 	ret = 0;
 out:
 	if (fd >= 0)

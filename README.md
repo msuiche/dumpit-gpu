@@ -407,10 +407,30 @@ manifest and VRAM payloads:
 
 Extraction restores source tensor names, splits fused projections, and reverses
 validated Humming W4A16, Humming scale/bias, and CUTLASS block-scale layouts. It
-requires no engine, GPU, PID, Python, or kernel module. The output preserves the
-live runtime weights; backend-derived reciprocal scales can differ from the
-original checkpoint by one ULP and are not replaced with guessed values. See
-`docs/safetensors-extraction.md` for the evidence path and recovery boundaries.
+requires no engine, GPU, PID, Python, or kernel module. Without load-time
+evidence, the output preserves the live runtime weights; backend-derived
+reciprocal scales can differ from the original checkpoint by one ULP and are not
+replaced with guessed values.
+
+For exact original checkpoint reconstruction, start the acquisition immediately
+before restarting the engine:
+
+```sh
+sudo ./dumpit-gpu --hostram --capture-load /var/lib/dumpit-gpu/exact-runtime
+# Restart vLLM while this command is watching, then wait for verification.
+./dumpit-gpu --extract /var/lib/dumpit-gpu/exact-runtime/runtime.jsonl \
+  --output /var/lib/dumpit-gpu/model.safetensors
+```
+
+`--capture-load` watches the next `EngineCore` and captures original SafeTensors
+headers and pre-transform scales through file-backed process RAM. Extraction
+then writes `original-shards/` beside the consolidated output, preserving the
+captured raw headers, original shard names, offsets, and scale bytes while using
+VRAM-derived tensor payloads. The validated target and DFlash draft each
+require their own acquisition/model index and load window. All six reconstructed
+files matched their original checkpoint shards byte-for-byte. See
+`docs/safetensors-extraction.md` for evidence provenance, hashes, and the
+post-load versus load-time recovery boundary.
 
 The optional connector `tools/connectors/vllm_sitecustomize.py` is ground truth
 for validation only. It is not required by acquisition, verification, or diff.

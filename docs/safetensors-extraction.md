@@ -15,6 +15,31 @@ The output path must not already exist. A failed extraction removes its partial
 file. The result is one standard SafeTensors file with a `format: pt` metadata
 entry, source tensor names, dtypes, shapes, and contiguous data offsets.
 
+For exact original shard recovery, start the same binary before the engine
+restart:
+
+```sh
+sudo dumpit-gpu --hostram --capture-load /var/lib/dumpit-gpu/exact-runtime
+# Restart vLLM while the watcher is active.
+dumpit-gpu --extract /var/lib/dumpit-gpu/exact-runtime/runtime.jsonl \
+  --output /var/lib/dumpit-gpu/model.safetensors
+```
+
+The load watcher captures original SafeTensors headers and pre-transform scales
+through `/proc/PID/mem` while the loader has file-backed mappings. It records
+PID, mapping path, virtual address, header hash, and every captured scale's RAM
+address. After ten quiet seconds with no checkpoint mappings, normal host-RAM
+metadata recovery and physical VRAM acquisition proceed. The pure-C watcher has
+no Python dependency and does not read checkpoint files directly.
+
+When `load-evidence/` is present, extraction also writes `original-shards/`
+beside the consolidated output. Original raw header bytes, filenames, tensor
+order, and offsets come from load-time RAM; original FP32 scale bits come from
+the same mappings; remaining tensor payloads come from the VRAM reconstruction.
+The writer requires contiguous, nonoverlapping source ranges and fails closed on
+missing or inconsistent evidence. Each model root requires its own acquisition
+and load window.
+
 ## Acquisition evidence
 
 Each successful host-RAM tensor record contains:
@@ -35,14 +60,15 @@ extents. The SafeTensors container is regenerated, not represented as an
 acquired original header. Per-tensor `metadata_origin` and `payload_origin`
 fields preserve this distinction when records are moved or analyzed separately.
 
-A live scan of the validated EngineCore and its parent found no file-backed
+A post-load scan of the validated EngineCore and its parent found no file-backed
 checkpoint mappings, complete length-prefixed SafeTensors headers, or raw
 `data_offsets`/`__metadata__` JSON strings. A physical-VRAM scan likewise found
-no `data_offsets` signature. Therefore no original container header was
-available to acquire in that process state. File-backed RAM, anonymous RAM,
-allocator remnants, and VRAM are distinct provenance classes; a header recovered
-from one of them must retain its mapping path and address rather than being
-silently described as reconstructed metadata.
+no `data_offsets` signature. Therefore original container headers cannot be
+recovered after initialization in that process state. The second-run load
+capture above recovers them during the transient mapping window instead.
+File-backed RAM, anonymous RAM, allocator remnants, and VRAM are distinct
+provenance classes; a header recovered from one of them retains its mapping path
+and address rather than being silently described as reconstructed metadata.
 
 The host scanner overlaps adjacent read chunks by one `TensorImpl`. Candidates
 whose payload ends in the overlapped prefix are recovered there, while fully
@@ -136,7 +162,25 @@ payloads and 32 documented one-ULP runtime scales, with no other differences.
 All 32 have two valid preimages under the engine's reciprocal round-trip; none
 of their original bit patterns occurs in a census of 1,121 live FP32 scalar
 `TensorImpl` objects. Exact live-model reconstruction is therefore verified,
-but original checkpoint identity cannot be claimed for those scalar values.
+but original checkpoint identity cannot be claimed from post-load state alone.
+
+The second-run capture recovered all 32 original values from file-backed RAM:
+23 target and nine draft scales, with zero missing or mismatched values. It
+captured six raw headers and 504 original `weight_scale_2` values in total.
+Using those RAM artifacts with the VRAM-derived payloads produced all six
+original files byte-for-byte. Full-file SHA-256 results:
+
+| Reconstructed file | SHA-256 |
+|---|---|
+| `model-00001-of-00005.safetensors` | `577b775ce43d7b3d25bc5e4ee0e7d816ec7ad5c0c9228e1381c6c8bb4c426ebc` |
+| `model-00002-of-00005.safetensors` | `902df414111bb503977d1f9b37543d4bd4e97790344dfe4729e61f0952cb383d` |
+| `model-00003-of-00005.safetensors` | `e7f1b594a42bf44e5777fd34736b5825ce87b7625dbc70d1577d95623d8dfddd` |
+| `model-00004-of-00005.safetensors` | `8d18a0b35eaf0d2d4a0cb6d1bc4a5b5642e4659ae7e1e5b275006110d1aa8b4b` |
+| `model-00005-of-00005.safetensors` | `331a47e37b049a1bc10e1c37bcc30ae8558046618ec048a491d5fac7f3fad32b` |
+| draft `model.safetensors` | `afc273ea55477d3a64e32082ad3b06f4b55004146d4f7e96e4f990eef0a07cfe` |
+
+The source files were used only for the final independent hash and full-byte
+comparisons, not as extractor inputs.
 
 ## Scope
 

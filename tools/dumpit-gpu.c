@@ -34,6 +34,7 @@
 #include "nvml_info.h"
 #include "output.h"
 #include "safetensors.h"
+#include "load_capture.h"
 
 #define DEFAULT_READ_SIZE (16ULL * 1024 * 1024)
 #define DEFAULT_COMPRESSION_LEVEL 3
@@ -68,6 +69,7 @@ struct options {
 	bool to_stdout;
 	bool auto_map;
 	bool hostram;
+	bool capture_load;
 	bool have_pid;
 	bool have_model_index;
 	size_t model_index;
@@ -115,6 +117,8 @@ static void usage(const char *program)
 		"Standalone live-model acquisition and verification:\n"
 		"      --hostram         Discover vLLM, recover tensor metadata, acquire\n"
 		"                        exact physical payloads, and verify them\n"
+		"      --capture-load    With --hostram, watch the next engine start and capture\n"
+		"                        original SafeTensors headers/scales from mapped RAM\n"
 		"      --pid PID         EngineCore override for multi-engine hosts\n"
 		"      --model-index N   Zero-based model root by tensor count\n"
 		"                        (0: target/largest, 1: draft/second)\n"
@@ -145,6 +149,7 @@ static void usage(const char *program)
 		"Examples:\n"
 		"  dumpit-gpu capture.tar.zst\n"
 		"  dumpit-gpu --hostram /var/lib/dumpit-gpu/runtime\n"
+		"  dumpit-gpu --hostram --capture-load /var/lib/dumpit-gpu/runtime\n"
 		"  dumpit-gpu --extract /var/lib/dumpit-gpu/runtime/runtime.jsonl \\\n"
 		"    --output /var/lib/dumpit-gpu/model.safetensors\n"
 		"  dumpit-gpu --verify /home/msuiche/models/Muse-Glimmer-1.5-30B-UNCENSORED-Q8_0.gguf\n"
@@ -355,6 +360,7 @@ int main(int argc, char **argv)
 		OPT_HOSTRAM,
 		OPT_PID,
 		OPT_MODEL_INDEX,
+		OPT_CAPTURE_LOAD,
 		OPT_EXTRACT,
 	};
 	static const struct option long_options[] = {
@@ -375,6 +381,7 @@ int main(int argc, char **argv)
 		{ "hostram", no_argument, NULL, OPT_HOSTRAM },
 		{ "pid", required_argument, NULL, OPT_PID },
 		{ "model-index", required_argument, NULL, OPT_MODEL_INDEX },
+		{ "capture-load", no_argument, NULL, OPT_CAPTURE_LOAD },
 		{ "extract", required_argument, NULL, OPT_EXTRACT },
 		{ "output", required_argument, NULL, 'f' },
 		{ "level", required_argument, NULL, 'l' },
@@ -500,6 +507,9 @@ int main(int argc, char **argv)
 		case OPT_HOSTRAM:
 			options.hostram = true;
 			break;
+		case OPT_CAPTURE_LOAD:
+			options.capture_load = true;
+			break;
 		case OPT_EXTRACT:
 			if (options.extract_path)
 				goto usage_error;
@@ -548,6 +558,8 @@ int main(int argc, char **argv)
 	     options.nvidia_device))
 		goto usage_error;
 	if ((options.have_pid || options.have_model_index) && !options.hostram)
+		goto usage_error;
+	if (options.capture_load && !options.hostram)
 		goto usage_error;
 	if (options.extract_path &&
 	    (!options.output_path || options.hostram || options.verify_path ||
@@ -626,18 +638,31 @@ int main(int argc, char **argv)
 	dumpit_engines_detect(&engines);
 	dumpit_engines_print(&engines);
 	if (options.hostram) {
-		char manifest_path[PATH_MAX];
+		char manifest_path[PATH_MAX], capture_temp[PATH_MAX], capture_final[PATH_MAX];
 		pid_t engine_pid;
 
-		if (dumpit_gpu_hostram_select_process(&engines, options.hostram_pid,
-						       options.have_pid, &engine_pid))
-			goto out;
 		if (!options.output_path) {
 			compact_timestamp(timestamp, sizeof(timestamp));
 			snprintf(default_path, sizeof(default_path),
 				 "dumpit-gpu.hostram.%s", timestamp);
 			options.output_path = default_path;
 		}
+		if (options.capture_load) {
+			if (snprintf(capture_temp, sizeof(capture_temp), "%s.load-evidence.tmp",
+				     options.output_path) >= (int)sizeof(capture_temp) ||
+			    snprintf(capture_final, sizeof(capture_final), "%s/load-evidence",
+				     options.output_path) >= (int)sizeof(capture_final))
+				goto out;
+			if (dumpit_gpu_capture_load(capture_temp, 300))
+				goto out;
+			dumpit_engines_free(&engines);
+			memset(&engines, 0, sizeof(engines));
+			dumpit_engines_detect(&engines);
+			dumpit_engines_print(&engines);
+		}
+		if (dumpit_gpu_hostram_select_process(&engines, options.hostram_pid,
+						       options.have_pid, &engine_pid))
+			goto out;
 		{
 			char pid_text[32];
 			dumpit_format_count((uint64_t)engine_pid, pid_text, sizeof(pid_text));
@@ -648,9 +673,13 @@ int main(int argc, char **argv)
 			dumpit_progress_row("Output directory", "INFO", "%s", options.output_path);
 		}
 		ret = dumpit_gpu_hostram_acquire(engine_pid, options.output_path, gpu.uuid,
-						 options.model_index);
+						 options.model_index, options.capture_load);
 		if (ret)
 			goto out;
+		if (options.capture_load && rename(capture_temp, capture_final)) {
+			perror("install load-time evidence");
+			goto out;
+		}
 		if (snprintf(manifest_path, sizeof(manifest_path), "%s/runtime.jsonl",
 			     options.output_path) >= (int)sizeof(manifest_path)) {
 			fprintf(stderr, "Runtime manifest path is too long\n");
